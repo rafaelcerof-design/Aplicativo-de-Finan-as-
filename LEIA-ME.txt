@@ -1,0 +1,6 @@
+1) Supabase > SQL Editor > New query: cole o conteudo de schema.sql e clique Run.
+2) Supabase > Authentication > Providers > Email: para testar rapido, desligue "Confirm email".
+3) Abra config.js e cole a chave (anon/publishable) em SUPABASE_KEY. Confira a SUPABASE_URL.
+4) GitHub: crie o repositorio "financas" (publico), envie todos estes arquivos para a raiz.
+5) Settings > Pages > Deploy from a branch > main > / (root) > Save.
+6) Abra https://SEUUSUARIO.github.io/financas/ , crie sua conta e a familia.
