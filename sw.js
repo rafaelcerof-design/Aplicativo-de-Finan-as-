@@ -1,4 +1,4 @@
-const CACHE = "financas-v1";
+const CACHE = "financas-v2";
 const SHELL = ["./", "index.html", "style.css", "app.js", "config.js", "manifest.json"];
 self.addEventListener("install", e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL))); self.skipWaiting(); });
 self.addEventListener("activate", e => {
