@@ -69,12 +69,14 @@ function viewAuth(mode = "in", msg = "") {
   $app.innerHTML = `<div class="lg"><div class="box"><h1>💜 Finanças</h1><p>da família</p>
   <label>E-mail</label><input id="em" type="email" autocomplete="email">
   <label>Senha</label><input id="pw" type="password" autocomplete="${mode === "in" ? "current-password" : "new-password"}">
+  <label class="ck"><input type="checkbox" id="sp"> Mostrar senha</label>
   <button class="btn" id="go">${mode === "in" ? "Entrar" : "Criar conta"}</button>
   <div class="err">${esc(msg)}</div>
   <button class="link" id="sw">${mode === "in" ? "Não tenho conta — criar" : "Já tenho conta — entrar"}</button></div></div>`;
   $("sw").onclick = () => viewAuth(mode === "in" ? "up" : "in");
+  $("sp").onchange = () => { $("pw").type = $("sp").checked ? "text" : "password"; };
   $("go").onclick = async () => {
-    const email = $("em").value.trim(), password = $("pw").value;
+    const email = $("em").value.trim().toLowerCase(), password = $("pw").value;
     if (!email || password.length < 6) return viewAuth(mode, "Informe e-mail e senha (mínimo 6 caracteres).");
     const r = mode === "in" ? await sb.auth.signInWithPassword({ email, password }) : await sb.auth.signUp({ email, password });
     if (r.error) return viewAuth(mode, r.error.message);
@@ -313,6 +315,7 @@ function viewAcct() {
   <div class="card"><h3>Código de convite da família "${esc(S.hname)}"</h3><div class="code">${esc(S.code)}</div>
   <div class="hint">Quem criar conta e usar este código entra na família e passa a ver todos os lançamentos.</div>
   <a href="https://wa.me/?text=${msg}" target="_blank" rel="noopener"><button class="btn">Convidar pelo WhatsApp</button></a></div>
+  <div class="card"><h3>Trocar senha</h3><label style="margin-top:0">Nova senha (mínimo 6 caracteres)</label><input id="np" type="text" autocomplete="off" placeholder="digite a nova senha"><button class="btn sec" data-act="newpw">Salvar nova senha</button></div>
   <div class="card"><button class="btn sec" data-act="back" style="margin-top:0">← Voltar</button><button class="btn del" data-act="logout">Sair da conta</button></div></div>`;
 }
 
@@ -332,6 +335,7 @@ document.addEventListener("click", async e => {
     newrec: () => recSheet(), edrec: () => recSheet(S.rec.find(x => x.id === id)),
     newgoal: () => goalSheet(null, el.dataset.k), edgoal: () => goalSheet(S.goals.find(x => x.id === id)), gsave: () => saveSheet(S.goals.find(x => x.id === id)),
     newproj: () => projSheet(), edproj: () => projSheet(S.proj.find(x => x.id === id)),
+    newpw: async () => { const p = $("np").value; if (p.length < 6) return toast("A senha precisa ter pelo menos 6 caracteres."); const { error } = await sb.auth.updateUser({ password: p }); error ? toast("Erro: " + error.message) : (toast("Senha trocada! Use a nova no celular."), $("np").value = ""); },
     logout: async () => { await sb.auth.signOut(); S.hid = null; viewAuth(); },
     genrec: async () => {
       const done = new Set(S.tx.filter(t => inMonth(t, S.month)).map(t => t.recurring_id).filter(Boolean)), [y, m] = S.month.split("-").map(Number), last = new Date(y, m, 0).getDate();
