@@ -41,7 +41,8 @@ function addMonths(iso, n) {
   return t.getFullYear() + "-" + String(t.getMonth() + 1).padStart(2, "0") + "-" + String(Math.min(d, last)).padStart(2, "0");
 }
 function parseMoney(s) { s = String(s).trim(); if (s.includes(",")) s = s.replace(/\./g, "").replace(",", "."); return Number(s) || 0; }
-const inMonth = (t, m) => t.date.startsWith(m);
+const mref = t => t.ref_month || t.date.slice(0, 7);
+const inMonth = (t, m) => mref(t) === m;
 function stats(m) {
   const l = S.tx.filter(t => inMonth(t, m));
   const ent = l.filter(t => t.type === "entrada").reduce((a, t) => a + +t.amount, 0);
@@ -98,7 +99,7 @@ function viewSetup(msg = "") {
 async function loadAll() {
   S.year = S.month.slice(0, 4);
   const [t, r, g, p] = await Promise.all([
-    sb.from("transactions").select("*").eq("household_id", S.hid).gte("date", S.year + "-01-01").lte("date", S.year + "-12-31").order("date"),
+    sb.from("transactions").select("*").eq("household_id", S.hid).gte("date", (Number(S.year) - 1) + "-12-01").lte("date", (Number(S.year) + 1) + "-01-31").order("date"),
     sb.from("recurring").select("*").eq("household_id", S.hid).order("due_day"),
     sb.from("goals").select("*").eq("household_id", S.hid).order("name"),
     sb.from("projects").select("*").eq("household_id", S.hid).order("name")
@@ -144,7 +145,7 @@ function alerts(st) {
   const res = S.goals.find(g => g.kind === "reserva");
   if (!res) out.push(["nu", "🛟", "Você ainda não tem reserva de emergência", "Crie essa meta na aba Metas. Sugestão: começar com R$ 300 por mês."]);
   else if (+res.saved < +res.target) out.push(["nu", "🛟", `Reserva em ${Math.round(res.saved / res.target * 100)}%`, `Faltam ${brl(res.target - res.saved)} para a meta.`]);
-  const fut = S.tx.filter(t => t.group_id && t.date.slice(0, 7) > S.month);
+  const fut = S.tx.filter(t => t.group_id && mref(t) > S.month);
   if (fut.length) out.push(["nu", "💳", `${fut.length} parcela(s) ainda por vir neste ano`, `Somam ${brl(fut.reduce((a, t) => a + +t.amount, 0))} já comprometidos.`]);
   if (st.saldo > 0 && st.pct < 70 && st.ent > 0) out.push(["grn", "✅", "Mês no azul", `Sobram ${brl(st.saldo)}. Que tal separar uma parte para a reserva?`]);
   return out.map(a => `<div class="alert ${a[0]}"><span class="ic">${a[1]}</span><div><b>${a[2]}</b>${a[3]}</div></div>`).join("");
@@ -177,9 +178,9 @@ function viewHome() {
 
 /* ---------- extrato ---------- */
 function txRow(t) {
-  const d = t.date.slice(8, 10) + "/" + t.date.slice(5, 7), parc = t.installment_total > 1 ? ` <span class="tag">${t.installment_no}/${t.installment_total}</span>` : "";
+  const d = t.date.slice(8, 10) + "/" + t.date.slice(5, 7), refc = mref(t) !== t.date.slice(0, 7) ? ` <span class="tag a">ref. ${MESES[+mref(t).slice(5, 7) - 1].slice(0, 3)}</span>` : "", parc = t.installment_total > 1 ? ` <span class="tag">${t.installment_no}/${t.installment_total}</span>` : "";
   return `<div class="tx" style="cursor:pointer" data-act="edtx" data-id="${t.id}"><div class="ico ${t.type === "entrada" ? "in" : ""}">${ICON[t.category] || "📦"}</div>
-  <div class="d"><b>${esc(t.description)}${parc}</b><small>${d} · ${esc(t.category)} · ${esc(t.method)}</small></div>
+  <div class="d"><b>${esc(t.description)}${parc}${refc}</b><small>${d} · ${esc(t.category)} · ${esc(t.method)}</small></div>
   <div class="v ${t.type === "entrada" ? "in" : ""}">${t.type === "entrada" ? "+" : "−"} ${brl(t.amount)}</div>
   <button class="chk ${t.paid ? "on" : ""}" data-act="pay" data-id="${t.id}" aria-label="marcar como pago">${t.paid ? "✓" : ""}</button></div>`;
 }
@@ -197,26 +198,29 @@ function viewList() {
 
 /* ---------- lancar / editar ---------- */
 function txSheet(t) {
-  const edit = !!t; let type = t?.type || "saida";
+  const edit = !!t; let type = t?.type || "saida", refv = t ? mref(t) : today().slice(0, 7), refTouched = !!(t && t.ref_month && t.ref_month !== t.date.slice(0, 7));
   const body = () => `<div class="seg" id="sg"><button data-ty="saida" class="${type === "saida" ? "on out" : ""}">Saída</button><button data-ty="entrada" class="${type === "entrada" ? "on in" : ""}">Entrada</button></div>
   <label>Valor</label><input class="money" id="f-vl" inputmode="decimal" placeholder="R$ 0,00" value="${edit ? String(t.amount).replace(".", ",") : ""}">
   <label>Descrição</label><input id="f-ds" placeholder="ex: Supermercado" value="${esc(t?.description || "")}">
   <label>Data</label><input id="f-dt" type="date" value="${t?.date || today()}">
+  <label>Mês de referência</label><input id="f-rm" type="month" value="${refv}"><div class="hint">É o mês em que esta despesa conta nos totais. Muda sozinho com a data, mas você pode escolher outro (ex: compra de hoje que só entra em janeiro).</div>
   <label>Categoria</label><select id="f-ct">${opts(type === "saida" ? CATS_OUT : CATS_IN, t?.category)}</select>
   <label>Forma de pagamento</label><select id="f-mt">${opts(METHODS, t?.method)}</select>
   ${!edit && type === "saida" ? `<label>Parcelas (1 = à vista)</label><input id="f-pc" type="number" min="1" max="48" value="1"><div class="hint">O valor informado é o de cada parcela. As próximas vão para os meses seguintes.</div>` : ""}
   <label class="ck"><input type="checkbox" id="f-pd" ${t?.paid ? "checked" : ""}> ${type === "entrada" ? "Já recebi" : "Já está pago"}</label>
   <button class="btn" id="f-sv">${edit ? "Salvar alterações" : "Lançar"}</button>${edit ? `<button class="btn del" id="f-dl">Excluir</button>` : ""}`;
   const bind = () => {
-    document.querySelectorAll("#sg [data-ty]").forEach(b => b.onclick = () => { const keep = { v: $("f-vl").value, d: $("f-ds").value, dt: $("f-dt").value }; type = b.dataset.ty; draw(); $("f-vl").value = keep.v; $("f-ds").value = keep.d; $("f-dt").value = keep.dt; });
+    document.querySelectorAll("#sg [data-ty]").forEach(b => b.onclick = () => { const keep = { v: $("f-vl").value, d: $("f-ds").value, dt: $("f-dt").value }; refv = $("f-rm").value || refv; type = b.dataset.ty; draw(); $("f-vl").value = keep.v; $("f-ds").value = keep.d; $("f-dt").value = keep.dt; $("f-rm").value = refv; });
+    $("f-dt").onchange = () => { if (!refTouched && $("f-dt").value) $("f-rm").value = $("f-dt").value.slice(0, 7); };
+    $("f-rm").onchange = () => { refTouched = true; };
     $("f-sv").onclick = async () => {
       const description = $("f-ds").value.trim(), amount = parseMoney($("f-vl").value), date = $("f-dt").value;
       if (!description || amount <= 0 || !date) return toast("Preencha valor, descrição e data.");
-      const base = { description, amount, date, type, category: $("f-ct").value, method: $("f-mt").value, paid: $("f-pd").checked };
+      const rm = $("f-rm").value || date.slice(0, 7), base = { description, amount, date, type, category: $("f-ct").value, method: $("f-mt").value, paid: $("f-pd").checked, ref_month: rm };
       if (edit) { if (await run(sb.from("transactions").update(base).eq("id", t.id), "Salvo")) { closeSheet(); refresh(); } return; }
       const n = type === "saida" ? Math.max(1, parseInt($("f-pc").value) || 1) : 1, gid = n > 1 ? crypto.randomUUID() : null;
-      const rows = Array.from({ length: n }, (_, i) => ({ ...base, household_id: S.hid, date: addMonths(date, i), installment_no: n > 1 ? i + 1 : null, installment_total: n > 1 ? n : null, group_id: gid, paid: base.paid && i === 0 }));
-      if (await run(sb.from("transactions").insert(rows), n > 1 ? `${n} parcelas lançadas` : "Lançado!")) { closeSheet(); S.month = date.slice(0, 7); refresh(); }
+      const rows = Array.from({ length: n }, (_, i) => ({ ...base, household_id: S.hid, date: addMonths(date, i), ref_month: shift(rm, i), installment_no: n > 1 ? i + 1 : null, installment_total: n > 1 ? n : null, group_id: gid, paid: base.paid && i === 0 }));
+      if (await run(sb.from("transactions").insert(rows), n > 1 ? `${n} parcelas lançadas` : "Lançado!")) { closeSheet(); S.month = rm; refresh(); }
     };
     if (edit) $("f-dl").onclick = async () => {
       let all = false;
@@ -339,7 +343,7 @@ document.addEventListener("click", async e => {
     logout: async () => { await sb.auth.signOut(); S.hid = null; viewAuth(); },
     genrec: async () => {
       const done = new Set(S.tx.filter(t => inMonth(t, S.month)).map(t => t.recurring_id).filter(Boolean)), [y, m] = S.month.split("-").map(Number), last = new Date(y, m, 0).getDate();
-      const rows = S.rec.filter(r => r.active && !done.has(r.id)).map(r => ({ household_id: S.hid, date: `${S.month}-${String(Math.min(r.due_day, last)).padStart(2, "0")}`, description: r.name, amount: r.amount, type: "saida", category: r.category, method: "Boleto", recurring_id: r.id }));
+      const rows = S.rec.filter(r => r.active && !done.has(r.id)).map(r => ({ household_id: S.hid, date: `${S.month}-${String(Math.min(r.due_day, last)).padStart(2, "0")}`, description: r.name, amount: r.amount, type: "saida", category: r.category, method: "Boleto", recurring_id: r.id, ref_month: S.month }));
       if (await run(sb.from("transactions").insert(rows), "Contas geradas")) refresh();
     },
     tplrec: async () => { if (await run(sb.from("recurring").insert(TPL_REC.map(([name, amount, due_day, category]) => ({ household_id: S.hid, name, amount, due_day, category }))), "Modelo carregado. Ajuste os valores.")) refresh(); },
