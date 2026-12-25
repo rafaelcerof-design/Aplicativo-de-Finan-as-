@@ -1,0 +1,27 @@
+name: Manter Supabase ativo
+
+on:
+  schedule:
+    - cron: "0 11 */3 * *"   # a cada 3 dias, 8h de Brasilia
+  workflow_dispatch:           # permite rodar na mao
+  push:                        # roda tambem quando este arquivo muda
+    paths: [".github/workflows/keepalive.yml"]
+
+permissions: {}
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Consultar o banco
+        # As tabelas sao fechadas para quem nao fez login (erro 401), por isso
+        # chamamos is_member com um id inexistente: consulta o banco e so devolve "false".
+        run: |
+          r=$(curl -fsS --max-time 30 --retry 3 --retry-delay 10 \
+            "https://shyfbdnkswyozkaswsfw.supabase.co/rest/v1/rpc/is_member" \
+            -H "apikey: sb_publishable_4jGBQonroGtqMsJM1yQm_Q_nGm4CsvC" \
+            -H "Content-Type: application/json" \
+            -d '{"hid":"00000000-0000-0000-0000-000000000000"}')
+          echo "Resposta do banco: $r"
+          test "$r" = "false"
