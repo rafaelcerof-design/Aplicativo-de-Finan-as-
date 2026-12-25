@@ -206,7 +206,7 @@ function viewList() {
 
 /* ---------- lancar / editar ---------- */
 function txSheet(t) {
-  const edit = !!t; let type = t?.type || "saida", showCat = !!(t && t.category && t.category !== "Sem categoria"), refv = t ? mref(t) : today().slice(0, 7), refTouched = !!(t && t.ref_month && t.ref_month !== t.date.slice(0, 7));
+  const edit = !!t; let lastPc = null, type = t?.type || "saida", showCat = !!(t && t.category && t.category !== "Sem categoria"), refv = t ? mref(t) : today().slice(0, 7), refTouched = !!(t && t.ref_month && t.ref_month !== t.date.slice(0, 7));
   const body = () => `<div class="seg" id="sg"><button data-ty="saida" class="${type === "saida" ? "on out" : ""}">Saída</button><button data-ty="entrada" class="${type === "entrada" ? "on in" : ""}">Entrada</button></div>
   <label>Valor</label><input class="money" id="f-vl" inputmode="decimal" placeholder="R$ 0,00" value="${edit ? String(t.amount).replace(".", ",") : ""}">
   <label>Descrição</label><input id="f-ds" placeholder="ex: Supermercado" value="${esc(t?.description || "")}">
@@ -218,8 +218,10 @@ function txSheet(t) {
   <label class="ck"><input type="checkbox" id="f-pd" ${t?.paid ? "checked" : ""}> ${type === "entrada" ? "Já recebi" : "Já está pago"}</label>
   <button class="btn" id="f-sv">${edit ? "Salvar alterações" : "Lançar"}</button>${edit ? `<button class="btn del" id="f-dl">Excluir</button>` : ""}`;
   const bind = () => {
-    document.querySelectorAll("#sg [data-ty]").forEach(b => b.onclick = () => { const keep = { v: $("f-vl").value, d: $("f-ds").value, dt: $("f-dt").value }; refv = $("f-rm").value || refv; type = b.dataset.ty; draw(); $("f-vl").value = keep.v; $("f-ds").value = keep.d; $("f-dt").value = keep.dt; $("f-rm").value = refv; });
-    if ($("f-addcat")) $("f-addcat").onclick = () => { const keep = { v: $("f-vl").value, d: $("f-ds").value, dt: $("f-dt").value }; refv = $("f-rm").value || refv; showCat = true; draw(); $("f-vl").value = keep.v; $("f-ds").value = keep.d; $("f-dt").value = keep.dt; $("f-rm").value = refv; };
+    const snap = () => { const o = snap0(); lastPc = o.pc; return o; }, snap0 = () => ({ v: $("f-vl").value, d: $("f-ds").value, dt: $("f-dt").value, rm: $("f-rm").value, mt: $("f-mt").value, pc: $("f-pc") ? ($("f-pc").value) : lastPc, pd: $("f-pd").checked });
+    const back = k => { $("f-vl").value = k.v; $("f-ds").value = k.d; $("f-dt").value = k.dt; $("f-rm").value = k.rm; $("f-mt").value = k.mt; if (k.pc !== null && $("f-pc")) $("f-pc").value = k.pc; $("f-pd").checked = k.pd; };
+    document.querySelectorAll("#sg [data-ty]").forEach(b => b.onclick = () => { const k = snap(); refv = k.rm || refv; type = b.dataset.ty; draw(); back(k); });
+    if ($("f-addcat")) $("f-addcat").onclick = () => { const k = snap(); refv = k.rm || refv; showCat = true; draw(); back(k); };
     $("f-dt").onchange = () => { if (!refTouched && $("f-dt").value) $("f-rm").value = $("f-dt").value.slice(0, 7); };
     $("f-rm").onchange = () => { refTouched = true; };
     $("f-sv").onclick = async () => {
@@ -384,6 +386,35 @@ function expSheet(e, date) {
   });
 }
 
+
+/* ---------- exportar ---------- */
+const XLSX_URL = "https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js";
+async function exportData() {
+  toast("Preparando a planilha...");
+  const get = async t => { const r = await sb.from(t).select("*").eq("household_id", S.hid); return r.error ? [] : r.data || []; };
+  const [tx, rec, goals, proj, trips, texp] = await Promise.all(["transactions", "recurring", "goals", "projects", "trips", "trip_expenses"].map(get));
+  const sn = v => (v ? "Sim" : "Não"), num = v => Number(v) || 0, tname = Object.fromEntries(trips.map(t => [t.id, t.name]));
+  const by = (a, k) => a.slice().sort((x, y) => String(x[k] || "~").localeCompare(String(y[k] || "~")));
+  const sheets = {
+    "Lançamentos": by(tx, "date").map(t => ({ "Data": t.date, "Mês de referência": t.ref_month || t.date.slice(0, 7), "Descrição": t.description, "Valor": num(t.amount), "Tipo": t.type === "entrada" ? "Entrada" : "Saída", "Categoria": t.category, "Forma de pagamento": t.method, "Pago": sn(t.paid), "Parcela": t.installment_no ? t.installment_no + "/" + t.installment_total : "" })),
+    "Contas fixas": rec.map(r => ({ "Nome": r.name, "Valor": num(r.amount), "Dia do vencimento": r.due_day, "Categoria": r.category, "Ativa": sn(r.active) })),
+    "Metas": goals.map(g => ({ "Grupo": KINDS[g.kind] || g.kind, "Nome": g.name, "Valor da meta": num(g.target), "Guardado": num(g.saved) })),
+    "Projetos": proj.map(p => ({ "Nome": p.name, "Categoria": p.category, "Custo estimado": num(p.cost), "Concluído": sn(p.done) })),
+    "Viagens": trips.map(t => ({ "Viagem": t.name, "Observação": t.notes || "", "Início": t.start_date || "", "Fim": t.end_date || "", "Orçamento": num(t.budget), "Total gasto": texp.filter(e => e.trip_id === t.id).reduce((a, e) => a + num(e.amount), 0) })),
+    "Despesas de viagem": by(texp, "date").map(e => ({ "Viagem": tname[e.trip_id] || "", "Data": e.date || "", "Descrição": e.description, "Valor": num(e.amount), "Categoria": e.category })),
+  };
+  const name = "controle-financeiro-" + today();
+  try {
+    if (!window.XLSX) await new Promise((ok, no) => { const sc = document.createElement("script"); sc.src = XLSX_URL; sc.onload = ok; sc.onerror = no; document.head.appendChild(sc); });
+    const wb = XLSX.utils.book_new();
+    Object.entries(sheets).forEach(([n, rows]) => XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows.length ? rows : [{ "(vazio)": "" }]), n));
+    XLSX.writeFile(wb, name + ".xlsx"); toast("Planilha baixada.");
+  } catch (e) {
+    const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([JSON.stringify(sheets, null, 2)], { type: "application/json" })); a.download = name + ".json"; a.click();
+    toast("Não consegui montar a planilha; baixei em formato JSON.");
+  }
+}
+
 /* ---------- conta ---------- */
 function viewAcct() {
   const link = location.origin + location.pathname, msg = encodeURIComponent(`Entre no nosso controle financeiro: ${link}\nCódigo da família: ${S.code}`);
@@ -391,6 +422,7 @@ function viewAcct() {
   <div class="card"><h3>Código de convite da família "${esc(S.hname)}"</h3><div class="code">${esc(S.code)}</div>
   <div class="hint">Quem criar conta e usar este código entra na família e passa a ver todos os lançamentos.</div>
   <a href="https://wa.me/?text=${msg}" target="_blank" rel="noopener"><button class="btn">Convidar pelo WhatsApp</button></a></div>
+  <div class="card"><h3>Backup</h3><div class="hint" style="margin-top:0">Baixa uma planilha (.xlsx) com todos os seus dados: lançamentos, contas fixas, metas, projetos, viagens e despesas de viagem.</div><button class="btn sec" data-act="export">⬇️ Exportar meus dados</button></div>
   <div class="card"><h3>Trocar senha</h3><label style="margin-top:0">Nova senha (mínimo 6 caracteres)</label><input id="np" type="text" autocomplete="off" placeholder="digite a nova senha"><button class="btn sec" data-act="newpw">Salvar nova senha</button></div>
   <div class="card"><button class="btn sec" data-act="back" style="margin-top:0">← Voltar</button><button class="btn del" data-act="logout">Sair da conta</button></div></div>`;
 }
@@ -415,6 +447,7 @@ document.addEventListener("click", async e => {
     newexp: () => expSheet(), edexp: () => expSheet(S.texp.find(x => x.id === id)),
     newproj: () => projSheet(), edproj: () => projSheet(S.proj.find(x => x.id === id)),
     newpw: async () => { const p = $("np").value; if (p.length < 6) return toast("A senha precisa ter pelo menos 6 caracteres."); const { error } = await sb.auth.updateUser({ password: p }); error ? toast("Erro: " + error.message) : (toast("Senha trocada! Use a nova no celular."), $("np").value = ""); },
+    export: () => exportData(),
     logout: async () => { await sb.auth.signOut(); S.hid = null; viewAuth(); },
     genrec: async () => {
       const done = new Set(S.tx.filter(t => inMonth(t, S.month)).map(t => t.recurring_id).filter(Boolean)), [y, m] = S.month.split("-").map(Number), last = new Date(y, m, 0).getDate();
