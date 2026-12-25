@@ -28,7 +28,7 @@ const TPL_PROJ = [
   ["Compra planejada", "Patrimônio", 0], ["Novo projeto de renda", "Renda extra", 0]
 ];
 
-const S = { user: null, hid: null, hname: "", code: "", tab: "home", sub: "goals", filter: "all", month: today().slice(0, 7), year: null, tx: [], rec: [], goals: [], proj: [], trips: [], texp: [], trip: null };
+const S = { user: null, hid: null, hname: "", code: "", tab: "home", sub: "goals", filter: "all", month: today().slice(0, 7), year: null, tx: [], rec: [], goals: [], proj: [], trips: [], texp: [], trip: null, inst: [] };
 
 /* ---------- utilitarios ---------- */
 function today() { const d = new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); }
@@ -41,7 +41,12 @@ function addMonths(iso, n) {
   const [y, m, d] = iso.split("-").map(Number), t = new Date(y, m - 1 + n, 1), last = new Date(t.getFullYear(), t.getMonth() + 1, 0).getDate();
   return t.getFullYear() + "-" + String(t.getMonth() + 1).padStart(2, "0") + "-" + String(Math.min(d, last)).padStart(2, "0");
 }
-function parseMoney(s) { s = String(s).trim(); if (s.includes(",")) s = s.replace(/\./g, "").replace(",", "."); return Number(s) || 0; }
+function parseMoney(s) {
+  s = String(s).trim().replace(/R\$|\s/g, ""); const neg = s.startsWith("-"); if (neg) s = s.slice(1);
+  if (s.includes(",")) s = s.replace(/\./g, "").replace(",", ".");       // 1.234,56
+  else if (/^[1-9]\d{0,2}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, ""); // 1.500 = mil e quinhentos
+  const n = Number(s) || 0; return neg ? -n : n;
+}
 const mref = t => t.ref_month || t.date.slice(0, 7);
 const inMonth = (t, m) => mref(t) === m;
 function stats(m) {
@@ -72,16 +77,24 @@ function viewAuth(mode = "in", msg = "") {
   <label>E-mail</label><input id="em" type="email" autocomplete="email">
   <label>Senha</label><input id="pw" type="password" autocomplete="${mode === "in" ? "current-password" : "new-password"}">
   <label class="ck"><input type="checkbox" id="sp"> Mostrar senha</label>
+  ${mode === "up" ? '<label>Código de convite (opcional)</label><input id="ic" placeholder="só se alguém te convidou" autocomplete="off"><div class="hint">Pode deixar em branco. Você também pode entrar em uma família depois, na tela Conta.</div>' : ""}
   <button class="btn" id="go">${mode === "in" ? "Entrar" : "Criar conta"}</button>
   <div class="err">${esc(msg)}</div>
+  ${mode === "in" ? '<button class="link" id="fp">Esqueci a senha</button>' : ""}
   <button class="link" id="sw">${mode === "in" ? "Não tenho conta — criar" : "Já tenho conta — entrar"}</button></div></div>`;
   $("sw").onclick = () => viewAuth(mode === "in" ? "up" : "in");
+  if ($("fp")) $("fp").onclick = async () => {
+    const email = $("em").value.trim().toLowerCase(); if (!email) return viewAuth("in", "Digite seu e-mail e toque em \"Esqueci a senha\" de novo.");
+    const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin + location.pathname });
+    viewAuth("in", error ? "Erro: " + error.message : "Se o e-mail existir, enviei um link para criar a nova senha. Veja também o spam.");
+  };
   $("sp").onchange = () => { $("pw").type = $("sp").checked ? "text" : "password"; };
   $("go").onclick = async () => {
     const email = $("em").value.trim().toLowerCase(), password = $("pw").value;
     if (!email || password.length < 6) return viewAuth(mode, "Informe e-mail e senha (mínimo 6 caracteres).");
     const r = mode === "in" ? await sb.auth.signInWithPassword({ email, password }) : await sb.auth.signUp({ email, password });
     if (r.error) return viewAuth(mode, r.error.message);
+    if (mode === "up" && $("ic") && $("ic").value.trim()) sessionStorage.setItem("pendingCode", $("ic").value.trim());
     if (mode === "up" && !r.data.session) return viewAuth("in", "Conta criada. Confirme pelo e-mail e depois entre.");
     boot();
   };
@@ -92,24 +105,27 @@ function viewSetup(msg = "") {
   <label style="margin-top:20px">Já tem um código de convite?</label><input id="cd" placeholder="ex: a1b2c3d4"><button class="btn sec" id="jn">Entrar na família</button>
   <div class="err">${esc(msg)}</div><button class="link" id="out">Sair</button></div></div>`;
   $("cr").onclick = async () => { const { error } = await sb.rpc("create_household", { p_name: $("hn").value.trim() || "Minha família" }); error ? viewSetup(error.message) : boot(); };
-  $("jn").onclick = async () => { const { error } = await sb.rpc("join_household", { p_code: $("cd").value }); error ? viewSetup(error.message) : boot(); };
+  $("jn").onclick = async () => { const { data, error } = await sb.rpc("join_household", { p_code: $("cd").value }); if (error) return viewSetup(joinErr(error)); try { localStorage.setItem("hid_" + S.user.id, data); } catch (e) {} boot(); };
   $("out").onclick = async () => { await sb.auth.signOut(); viewAuth(); };
 }
+
+const joinErr = e => /codigo/i.test(e.message) ? "Código inválido ou vencido. Peça um novo para quem convidou (Conta > Gerar novo código)." : e.message;
 
 /* ---------- dados ---------- */
 async function loadAll() {
   S.year = S.month.slice(0, 4);
-  const [t, r, g, p, tr, te] = await Promise.all([
+  const [t, r, g, p, tr, te, ins] = await Promise.all([
     sb.from("transactions").select("*").eq("household_id", S.hid).gte("date", (Number(S.year) - 1) + "-12-01").lte("date", (Number(S.year) + 1) + "-01-31").order("date"),
     sb.from("recurring").select("*").eq("household_id", S.hid).order("due_day"),
     sb.from("goals").select("*").eq("household_id", S.hid).order("name"),
     sb.from("projects").select("*").eq("household_id", S.hid).order("name"),
     sb.from("trips").select("*").eq("household_id", S.hid).order("start_date", { ascending: false, nullsFirst: false }),
-    sb.from("trip_expenses").select("*").eq("household_id", S.hid).order("date", { nullsFirst: false }).order("created_at")
+    sb.from("trip_expenses").select("*").eq("household_id", S.hid).order("date", { nullsFirst: false }).order("created_at"),
+    sb.from("transactions").select("*").eq("household_id", S.hid).not("group_id", "is", null)
   ]);
   const err = t.error || r.error || g.error || p.error;
   if (err) { toast("Erro ao carregar: " + err.message); if (t.error || r.error) return; }
-  S.tx = t.data || []; S.rec = r.data || []; S.goals = g.data || []; S.proj = p.data || []; S.trips = tr.error ? [] : tr.data || []; S.texp = te.error ? [] : te.data || []; S.tripsErr = !!(tr.error || te.error);
+  S.tx = t.data || []; S.rec = r.data || []; S.goals = g.data || []; S.proj = p.data || []; S.trips = tr.error ? [] : tr.data || []; S.texp = te.error ? [] : te.data || []; S.inst = ins.error ? [] : ins.data || []; S.tripsErr = !!(tr.error || te.error);
 }
 async function refresh() { await loadAll(); render(); }
 async function run(q, okMsg) { const { error } = await q; if (error) { toast("Erro: " + error.message); return false; } if (okMsg) toast(okMsg); return true; }
@@ -125,6 +141,7 @@ function nav() {
   return `<nav><div class="in">${b("home", "🏠", "Início")}${b("list", "🧾", "Extrato")}<button class="fab" data-act="newtx" aria-label="Novo lançamento">+</button>${b("bills", "📌", "Contas")}${b("goals", "🧭", "Planos")}</div></nav>`;
 }
 function render() {
+  if (window.__rec) return viewRecovery();
   if (S.month.slice(0, 4) !== S.year && S.tab !== "acct") return refresh();
   const v = { home: viewHome, list: viewList, bills: viewBills, goals: viewGoals, acct: viewAcct }[S.tab]();
   $app.innerHTML = v + (S.tab === "acct" ? "" : nav());
@@ -251,7 +268,7 @@ function viewBills() {
   return topHero(monthBar() + `<div class="bal"><small>Total de contas fixas</small><b>${brl(total)}</b></div>`, true) + `<div class="wrap up s">
   ${falta.length ? `<div class="card"><b>${falta.length} conta(s) ainda não geradas em ${mlabel(S.month)}</b><button class="btn" data-act="genrec">Gerar contas do mês</button></div>` : ""}
   <div class="card"><h3>Contas fixas <small>${S.rec.length}</small></h3>${S.rec.length ? S.rec.map(r => `<div class="tx" style="cursor:pointer" data-act="edrec" data-id="${r.id}"><div class="ico">${ICON[r.category] || "📌"}</div><div class="d"><b>${esc(r.name)}</b><small>vence dia ${r.due_day} · ${esc(r.category)}${done.has(r.id) ? " · gerada" : ""}${r.active ? "" : " · pausada"}</small></div><div class="v">${brl(r.amount)}</div></div>`).join("") : '<div class="empty">Nenhuma conta fixa ainda.</div>'}
-  <button class="btn sec" data-act="newrec">+ Nova conta fixa</button>${S.rec.length ? "" : '<button class="btn" data-act="tplrec">Carregar modelo</button>'}</div></div>`;
+  <button class="btn sec" data-act="newrec">+ Nova conta fixa</button>${S.rec.length ? "" : '<button class="btn" data-act="tplrec">Carregar modelo</button>'}</div>${instHtml()}</div>`;
 }
 function recSheet(r) {
   const edit = !!r;
@@ -403,16 +420,7 @@ async function exportData() {
     "Viagens": trips.map(t => ({ "Viagem": t.name, "Observação": t.notes || "", "Início": t.start_date || "", "Fim": t.end_date || "", "Orçamento": num(t.budget), "Total gasto": texp.filter(e => e.trip_id === t.id).reduce((a, e) => a + num(e.amount), 0) })),
     "Despesas de viagem": by(texp, "date").map(e => ({ "Viagem": tname[e.trip_id] || "", "Data": e.date || "", "Descrição": e.description, "Valor": num(e.amount), "Categoria": e.category })),
   };
-  const name = "controle-financeiro-" + today();
-  try {
-    if (!window.XLSX) await new Promise((ok, no) => { const sc = document.createElement("script"); sc.src = XLSX_URL; sc.onload = ok; sc.onerror = no; document.head.appendChild(sc); });
-    const wb = XLSX.utils.book_new();
-    Object.entries(sheets).forEach(([n, rows]) => XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows.length ? rows : [{ "(vazio)": "" }]), n));
-    XLSX.writeFile(wb, name + ".xlsx"); toast("Planilha baixada.");
-  } catch (e) {
-    const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([JSON.stringify(sheets, null, 2)], { type: "application/json" })); a.download = name + ".json"; a.click();
-    toast("Não consegui montar a planilha; baixei em formato JSON.");
-  }
+  await saveXlsx("controle-financeiro-" + today(), sheets);
 }
 
 /* ---------- conta ---------- */
@@ -420,9 +428,11 @@ function viewAcct() {
   const link = location.origin + location.pathname, msg = encodeURIComponent(`Entre no nosso controle financeiro: ${link}\nCódigo da família: ${S.code}`);
   return topHero(`<div class="bal" style="margin-top:18px"><small>Conta</small><b style="font-size:20px">${esc(S.user.email)}</b></div>`, true) + `<div class="wrap up s">
   <div class="card"><h3>Código de convite da família "${esc(S.hname)}"</h3><div class="code">${esc(S.code)}</div>
-  <div class="hint">Quem criar conta e usar este código entra na família e passa a ver todos os lançamentos.</div>
+  <div class="hint">Quem criar conta e usar este código entra na família e passa a ver todos os lançamentos. ${S.exp ? "Válido até " + dmy(S.exp.slice(0, 10)) + "." : ""}</div>
+  <button class="btn sec" data-act="newcode">🔄 Gerar novo código (o atual deixa de valer)</button>
   <a href="https://wa.me/?text=${msg}" target="_blank" rel="noopener"><button class="btn">Convidar pelo WhatsApp</button></a></div>
-  <div class="card"><h3>Backup</h3><div class="hint" style="margin-top:0">Baixa uma planilha (.xlsx) com todos os seus dados: lançamentos, contas fixas, metas, projetos, viagens e despesas de viagem.</div><button class="btn sec" data-act="export">⬇️ Exportar meus dados</button></div>
+  <div class="card"><h3>Entrar em outra família</h3><div class="hint" style="margin-top:0">Recebeu um código de convite? Digite aqui para ver os dados dessa família.</div><input id="jc" placeholder="código de convite" autocomplete="off"><button class="btn sec" data-act="joinfam">Entrar com o código</button></div>
+  <div class="card"><h3>Relatórios e dados</h3><button class="btn" data-act="report" style="margin-top:0">📄 Relatórios (por mês ou período)</button><button class="btn sec" data-act="import">📥 Importar fatura do cartão (CSV)</button><button class="btn sec" data-act="export">⬇️ Exportar todos os meus dados</button><div class="hint">A exportação baixa uma planilha (.xlsx) com tudo: lançamentos, contas fixas, metas, projetos, viagens e despesas de viagem.</div></div>
   <div class="card"><h3>Trocar senha</h3><label style="margin-top:0">Nova senha (mínimo 6 caracteres)</label><input id="np" type="text" autocomplete="off" placeholder="digite a nova senha"><button class="btn sec" data-act="newpw">Salvar nova senha</button></div>
   <div class="card"><button class="btn sec" data-act="back" style="margin-top:0">← Voltar</button><button class="btn del" data-act="logout">Sair da conta</button></div></div>`;
 }
@@ -447,12 +457,32 @@ document.addEventListener("click", async e => {
     newexp: () => expSheet(), edexp: () => expSheet(S.texp.find(x => x.id === id)),
     newproj: () => projSheet(), edproj: () => projSheet(S.proj.find(x => x.id === id)),
     newpw: async () => { const p = $("np").value; if (p.length < 6) return toast("A senha precisa ter pelo menos 6 caracteres."); const { error } = await sb.auth.updateUser({ password: p }); error ? toast("Erro: " + error.message) : (toast("Senha trocada! Use a nova no celular."), $("np").value = ""); },
-    export: () => exportData(),
+    joinfam: async () => {
+      const c = $("jc").value.trim(); if (!c) return toast("Digite o código.");
+      const { data, error } = await sb.rpc("join_household", { p_code: c });
+      if (error) return toast(joinErr(error));
+      try { localStorage.setItem("hid_" + S.user.id, data); } catch (e) {}
+      S.tab = "home"; toast("Você entrou na família."); boot();
+    },
+    newcode: async () => {
+      if (!confirm("Gerar um novo código? O código atual deixa de funcionar. Quem já entrou na família continua com acesso.")) return;
+      const { data, error } = await sb.rpc("regenerate_invite", { p_hid: S.hid });
+      if (error) return toast("Erro: " + error.message + " (rode o schema_v5.sql no Supabase)");
+      S.code = data.code; S.exp = data.expires; render(); toast("Novo código gerado.");
+    },
+    export: () => exportData(), report: () => reportSheet(), import: () => importSheet(),
     logout: async () => { await sb.auth.signOut(); S.hid = null; viewAuth(); },
     genrec: async () => {
-      const done = new Set(S.tx.filter(t => inMonth(t, S.month)).map(t => t.recurring_id).filter(Boolean)), [y, m] = S.month.split("-").map(Number), last = new Date(y, m, 0).getDate();
-      const rows = S.rec.filter(r => r.active && !done.has(r.id)).map(r => ({ household_id: S.hid, date: `${S.month}-${String(Math.min(r.due_day, last)).padStart(2, "0")}`, description: r.name, amount: r.amount, type: "saida", category: r.category, method: "Boleto", recurring_id: r.id, ref_month: S.month }));
-      if (await run(sb.from("transactions").insert(rows), "Contas geradas")) refresh();
+      if (window.__gen) return; window.__gen = true;
+      try {
+        const { data: ex } = await sb.from("transactions").select("recurring_id").eq("household_id", S.hid).eq("ref_month", S.month).not("recurring_id", "is", null);
+        const done = new Set((ex || []).map(t => t.recurring_id)), [y, m] = S.month.split("-").map(Number), last = new Date(y, m, 0).getDate();
+        const rows = S.rec.filter(r => r.active && !done.has(r.id)).map(r => ({ household_id: S.hid, date: `${S.month}-${String(Math.min(r.due_day, last)).padStart(2, "0")}`, description: r.name, amount: r.amount, type: "saida", category: r.category, method: "Boleto", recurring_id: r.id, ref_month: S.month }));
+        if (!rows.length) { toast("Todas as contas do mês já foram geradas."); return refresh(); }
+        let r = await sb.from("transactions").upsert(rows, { onConflict: "recurring_id,ref_month", ignoreDuplicates: true });
+        if (r.error && r.error.code === "42P10") r = await sb.from("transactions").insert(rows);
+        if (r.error) toast("Erro: " + r.error.message); else { toast("Contas geradas"); refresh(); }
+      } finally { window.__gen = false; }
     },
     tplrec: async () => { if (await run(sb.from("recurring").insert(TPL_REC.map(([name, amount, due_day, category]) => ({ household_id: S.hid, name, amount, due_day, category }))), "Modelo carregado. Ajuste os valores.")) refresh(); },
     tplgoal: async () => { const k = el.dataset.k; if (await run(sb.from("goals").insert(TPL_GOALS.filter(g => g[0] === k).map(([kind, name, target]) => ({ household_id: S.hid, kind, name, target }))), "Modelo carregado")) refresh(); },
@@ -467,12 +497,20 @@ async function boot() {
   const { data: { session } } = await sb.auth.getSession();
   if (!session) return viewAuth();
   S.user = session.user;
-  const { data: mem, error } = await sb.from("members").select("household_id").eq("user_id", S.user.id).limit(1);
+  const { data: mem, error } = await sb.from("members").select("household_id").eq("user_id", S.user.id);
   if (error) { $app.innerHTML = `<div class="lg"><div class="box"><b>Erro ao conectar:</b><br>${esc(error.message)}<br><small>Confira o config.js e se o banco foi configurado.</small></div></div>`; return; }
-  if (!mem.length) return viewSetup();
-  S.hid = mem[0].household_id;
-  const { data: h } = await sb.from("households").select("name,invite_code").eq("id", S.hid).single();
-  S.hname = h?.name || "Família"; S.code = h?.invite_code || "";
+  if (!mem.length) {
+    // conta nova: o convite e opcional. Sem codigo, cria a familia da pessoa automaticamente.
+    const pc = sessionStorage.getItem("pendingCode"); sessionStorage.removeItem("pendingCode");
+    if (pc) { const { error: je } = await sb.rpc("join_household", { p_code: pc }); return je ? viewSetup("Conta criada! " + joinErr(je)) : boot(); }
+    const { error: ce } = await sb.rpc("create_household", { p_name: "Minha família" });
+    return ce ? viewSetup(ce.message) : boot();
+  }
+  let stored = null; try { stored = localStorage.getItem("hid_" + S.user.id); } catch (e) {}
+  S.hid = (mem.find(m => m.household_id === stored) || mem[0]).household_id;
+  let { data: h, error: he } = await sb.from("households").select("name,invite_code,invite_expires_at").eq("id", S.hid).single();
+  if (he) ({ data: h } = await sb.from("households").select("name,invite_code").eq("id", S.hid).single());
+  S.hname = h?.name || "Família"; S.code = h?.invite_code || ""; S.exp = h?.invite_expires_at || null;
   await loadAll(); render();
 }
 if (SUPABASE_KEY.startsWith("COLE_")) $app.innerHTML = '<div class="lg"><div class="box"><b>Falta configurar</b><br>Abra o config.js e cole a chave do Supabase.</div></div>';
