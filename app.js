@@ -1,4 +1,6 @@
 "use strict";
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+if (typeof supabase === "undefined") { document.getElementById("app").innerHTML = '<div class="lg"><div class="box"><b>Não consegui carregar o app.</b><br>Verifique sua internet e tente de novo.<button class="btn" onclick="location.reload()">Tentar de novo</button></div></div>'; throw new Error("supabase indisponivel"); }
 const { SUPABASE_URL, SUPABASE_KEY } = window.APP_CONFIG;
 const sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 const $app = document.getElementById("app");
@@ -7,25 +9,24 @@ const $app = document.getElementById("app");
 const ICON = { Moradia: "🏠", Escola: "🎒", Contas: "💡", Mercado: "🛒", "Combustível": "⛽", "Alimentação fora": "🍽️", "Saúde": "🩺", "Veículo": "🏍️", Compras: "🛍️", "Dízimo": "🙏", "Cartão": "💳", Metas: "🎯", Outros: "📦", "Salário": "💼", Extra: "✨", "Sem categoria": "🏷️", Hospedagem: "🛏️", "Alimentação": "🍴", Passeios: "🎡", "Pedágio": "🛣️", Transporte: "🚌" };
 const CATS_OUT = ["Moradia", "Escola", "Contas", "Mercado", "Combustível", "Alimentação fora", "Saúde", "Veículo", "Compras", "Dízimo", "Cartão", "Metas", "Outros"];
 const CATS_IN = ["Salário", "Extra", "Outros"];
-const METHODS = ["Pix", "Cartão Bradesco", "Cartão Nubank", "Boleto", "Débito", "Dinheiro"];
+const METHODS = ["Pix", "Cartão Bradesco", "Cartão Nubank", "Cartão (outro)", "Boleto", "Débito", "Dinheiro"];
 const PALETTE = ["#820AD1", "#21C25E", "#F5A524", "#E5484D", "#3B82F6", "#14B8A6", "#EC4899", "#8B5CF6", "#64748B", "#F97316", "#0EA5E9", "#84CC16", "#A855F7"];
 const MESES = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
 const TCATS = ["Combustível", "Hospedagem", "Alimentação", "Passeios", "Compras", "Pedágio", "Transporte", "Outros"];
 const KINDS = { reserva: "Reserva de emergência", familia: "Fundo da família", anual: "Metas do ano" };
 
-// modelos genericos: o repositorio e publico, nao coloque dados pessoais aqui
+// modelos genericos (ajuste os valores depois de carregar)
 const TPL_REC = [
-  ["Aluguel / prestação da casa", 0, 5, "Moradia"], ["Escola", 0, 5, "Escola"], ["Luz", 0, 15, "Contas"], ["Água", 0, 20, "Contas"],
-  ["Internet", 0, 10, "Contas"], ["Dízimo", 0, 10, "Dízimo"], ["Fatura do cartão", 0, 10, "Cartão"]
+  ["Aluguel / financiamento", 0, 5, "Moradia"], ["Escola", 0, 10, "Escola"], ["Luz", 0, 15, "Contas"], ["Água", 0, 20, "Contas"],
+  ["Internet", 0, 10, "Contas"], ["Fatura do cartão", 0, 10, "Cartão"], ["Dízimo / doações", 0, 10, "Dízimo"]
 ];
 const TPL_GOALS = [
-  ["reserva", "Reserva de emergência (3 meses de despesas)", 0],
-  ["familia", "Meta da família", 0], ["familia", "Reserva para imprevistos", 0],
-  ["anual", "Viagem", 0], ["anual", "Curso", 0], ["anual", "Saúde", 0]
+  ["reserva", "Reserva de emergência (3 a 6 meses de despesas)", 0],
+  ["anual", "Viagem em família", 0], ["anual", "Cursos e estudos", 0], ["anual", "Saúde (consultas e tratamentos)", 0], ["anual", "Reforma ou melhorias da casa", 0]
 ];
 const TPL_PROJ = [
-  ["Viagem em família", "Lazer", 0], ["Aniversário", "Celebração", 0], ["Curso", "Educação", 0], ["Cuidados com a saúde", "Saúde", 0],
-  ["Compra planejada", "Patrimônio", 0], ["Novo projeto de renda", "Renda extra", 0]
+  ["Montar a reserva de emergência", "Família", 0], ["Viagem em família", "Lazer", 0], ["Curso ou pós-graduação", "Educação", 0], ["Check-up de saúde", "Saúde", 0],
+  ["Quitar uma dívida", "Patrimônio", 0], ["Trocar ou comprar um veículo", "Patrimônio", 0], ["Renda extra", "Renda extra", 0], ["Planejar as festas do ano", "Celebração", 0]
 ];
 
 const S = { user: null, hid: null, hname: "", code: "", tab: "home", sub: "goals", filter: "all", month: today().slice(0, 7), year: null, tx: [], rec: [], goals: [], proj: [], trips: [], texp: [], trip: null, inst: [] };
@@ -37,30 +38,36 @@ function mlabel(m) { const [y, mo] = m.split("-").map(Number); return MESES[mo -
 const uname = () => (S.user?.user_metadata?.name || (S.user?.email || "?").split("@")[0]).trim();
 const brl = v => Number(v || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const ptErr = m => { m = String(m || ""); const R = [[/Invalid login credentials/i, "E-mail ou senha incorretos."], [/Email not confirmed/i, "Confirme seu e-mail antes de entrar."], [/already registered|already been registered/i, "Esse e-mail já tem conta. Use Entrar."], [/at least \d+ characters|weak password|Password should/i, "Senha fraca. Use pelo menos 8 caracteres."], [/rate limit|too many/i, "Muitas tentativas. Aguarde alguns minutos."], [/Failed to fetch|NetworkError|Load failed/i, "Sem conexão com a internet."], [/ref_month|PGRST204|42703/i, "Falta rodar um arquivo SQL no Supabase (schema_v3, v4, v5 ou v6)."], [/does not exist|42P01|PGRST205/i, "Falta rodar um arquivo SQL no Supabase (schema_v4 ou v5)."], [/muitas tentativas/i, "Muitas tentativas de código. Aguarde 15 minutos."]]; for (const [re, t] of R) if (re.test(m)) return t; return m; };
 function toast(t) { const e = document.getElementById("toast"); e.textContent = t; e.classList.add("show"); setTimeout(() => e.classList.remove("show"), 2800); }
 function addMonths(iso, n) {
   const [y, m, d] = iso.split("-").map(Number), t = new Date(y, m - 1 + n, 1), last = new Date(t.getFullYear(), t.getMonth() + 1, 0).getDate();
   return t.getFullYear() + "-" + String(t.getMonth() + 1).padStart(2, "0") + "-" + String(Math.min(d, last)).padStart(2, "0");
 }
 function parseMoney(s) {
-  s = String(s).trim().replace(/R\$|\s/g, ""); const neg = s.startsWith("-"); if (neg) s = s.slice(1);
-  if (s.includes(",")) s = s.replace(/\./g, "").replace(",", ".");       // 1.234,56
+  s = String(s).trim().replace(/\u2212|\u2013/g, "-").replace(/R\$|\s/g, ""); let neg = s.startsWith("-"); if (neg) s = s.slice(1);
+  if (s.endsWith("-")) { neg = true; s = s.slice(0, -1); }
+  const lc = s.lastIndexOf(","), ld = s.lastIndexOf(".");
+  if (lc >= 0 && ld >= 0) s = lc > ld ? s.replace(/\./g, "").replace(",", ".") : s.replace(/,/g, ""); // 1.234,56 ou 1,234.56
+  else if (lc >= 0) s = s.replace(/\./g, "").replace(",", ".");
   else if (/^[1-9]\d{0,2}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, ""); // 1.500 = mil e quinhentos
-  const n = Number(s) || 0; return neg ? -n : n;
+  let n = Number(s); if (!isFinite(n)) n = 0; n = Math.min(Math.round(n * 100) / 100, 9999999999.99); return neg ? -n : n;
 }
+const r2 = x => Math.round((Number(x) || 0) * 100) / 100;
 const mref = t => t.ref_month || t.date.slice(0, 7);
 const inMonth = (t, m) => mref(t) === m;
 function stats(m) {
   const l = S.tx.filter(t => inMonth(t, m));
-  const ent = l.filter(t => t.type === "entrada").reduce((a, t) => a + +t.amount, 0);
-  const sai = l.filter(t => t.type === "saida").reduce((a, t) => a + +t.amount, 0);
-  const pend = l.filter(t => t.type === "saida" && !t.paid).reduce((a, t) => a + +t.amount, 0);
-  return { l, ent, sai, pend, saldo: ent - sai, pct: ent ? Math.round(sai / ent * 100) : 0 };
+  const ent = r2(l.filter(t => t.type === "entrada").reduce((a, t) => a + +t.amount, 0));
+  const sai = r2(l.filter(t => t.type === "saida").reduce((a, t) => a + +t.amount, 0));
+  const pend = r2(l.filter(t => t.type === "saida" && !t.paid).reduce((a, t) => a + +t.amount, 0));
+  return { l, ent, sai, pend, saldo: r2(ent - sai), pct: ent ? Math.round(sai / ent * 100) : (sai > 0 ? 100 : 0) };
 }
 
 /* ---------- janela (bottom sheet) ---------- */
+window.addEventListener("popstate", () => { ["ov", "rep", "um"].forEach(i => { const e = document.getElementById(i); if (e) e.remove(); }); });
 function sheet(title, body, ready) {
-  closeSheet();
+  closeSheet(); if (!(history.state && history.state.sh)) history.pushState({ sh: 1 }, "");
   const d = document.createElement("div"); d.id = "ov";
   d.innerHTML = `<div class="sh"><div class="grab"></div><div class="top"><h2>${title}</h2><button class="x" id="shx">✕</button></div>${body}</div>`;
   document.body.appendChild(d);
@@ -73,30 +80,34 @@ const $ = id => document.getElementById(id);
 const opts = (arr, sel) => arr.map(c => `<option${c === sel ? " selected" : ""}>${esc(c)}</option>`).join("");
 
 /* ---------- login ---------- */
-function viewAuth(mode = "in", msg = "") {
-  $app.innerHTML = `<div class="lg"><div class="box"><h1>💰 Controle Financeiro</h1><p>seu dinheiro organizado</p>
-  <label>E-mail</label><input id="em" type="email" autocomplete="email">
-  <label>Senha</label><input id="pw" type="password" autocomplete="${mode === "in" ? "current-password" : "new-password"}">
+function viewAuth(mode = "in", msg = "", keep = {}) {
+  $app.innerHTML = `<div class="lg"><form class="box" id="af" novalidate><h1>💰 Controle Financeiro</h1><p>seu dinheiro organizado</p>
+  <label for="em">E-mail</label><input id="em" type="email" autocomplete="email" inputmode="email" value="${esc(keep.em || "")}">
+  <label for="pw">Senha</label><input id="pw" type="password" autocomplete="${mode === "in" ? "current-password" : "new-password"}">
   <label class="ck"><input type="checkbox" id="sp"> Mostrar senha</label>
-  ${mode === "up" ? '<label>Seu nome (opcional)</label><input id="nm" placeholder="como quer aparecer no app" autocomplete="name"><label>Código de convite (opcional)</label><input id="ic" placeholder="só se alguém te convidou" autocomplete="off"><div class="hint">Pode deixar em branco. Você também pode entrar em uma família depois, na tela Conta.</div>' : ""}
-  <button class="btn" id="go">${mode === "in" ? "Entrar" : "Criar conta"}</button>
-  <div class="err">${esc(msg)}</div>
-  ${mode === "in" ? '<button class="link" id="fp">Esqueci a senha</button>' : ""}
-  <button class="link" id="sw">${mode === "in" ? "Não tenho conta — criar" : "Já tenho conta — entrar"}</button></div></div>`;
-  $("sw").onclick = () => viewAuth(mode === "in" ? "up" : "in");
+  ${mode === "up" ? '<label for="nm">Seu nome (opcional)</label><input id="nm" placeholder="como quer aparecer no app" autocomplete="name"><label for="ic">Código de convite (opcional)</label><input id="ic" placeholder="só se alguém te convidou" autocomplete="off"><div class="hint">Pode deixar em branco. Você também pode entrar em uma família depois, no menu do seu nome.</div>' : ""}
+  <button class="btn" id="go" type="submit">${mode === "in" ? "Entrar" : "Criar conta"}</button>
+  <div class="err" id="er" role="alert">${esc(msg)}</div>
+  ${mode === "in" ? '<button class="link" type="button" id="fp">Esqueci a senha</button>' : ""}
+  <button class="link" type="button" id="sw">${mode === "in" ? "Não tenho conta — criar" : "Já tenho conta — entrar"}</button></form></div>`;
+  const err = t => { $("er").textContent = t; $("go").disabled = false; $("go").textContent = mode === "in" ? "Entrar" : "Criar conta"; };
+  $("sw").onclick = () => viewAuth(mode === "in" ? "up" : "in", "", { em: $("em").value });
   if ($("fp")) $("fp").onclick = async () => {
-    const email = $("em").value.trim().toLowerCase(); if (!email) return viewAuth("in", "Digite seu e-mail e toque em \"Esqueci a senha\" de novo.");
+    const email = $("em").value.trim().toLowerCase(); if (!email) return err('Digite seu e-mail e toque em "Esqueci a senha" de novo.');
     const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin + location.pathname });
-    viewAuth("in", error ? "Erro: " + error.message : "Se o e-mail existir, enviei um link para criar a nova senha. Veja também o spam.");
+    $("er").textContent = error ? "Erro: " + ptErr(error.message) : "Se o e-mail existir, enviei um link para criar a nova senha. Veja também o spam.";
   };
   $("sp").onchange = () => { $("pw").type = $("sp").checked ? "text" : "password"; };
-  $("go").onclick = async () => {
+  $("af").onsubmit = async e => {
+    e.preventDefault(); if ($("go").disabled) return;
     const email = $("em").value.trim().toLowerCase(), password = $("pw").value;
-    if (!email || password.length < 6) return viewAuth(mode, "Informe e-mail e senha (mínimo 6 caracteres).");
+    const min = mode === "up" ? 8 : 6; // contas antigas podem ter senha de 6 ou 7 caracteres
+    if (!email || password.length < min) return err(`Informe e-mail e senha (mínimo ${min} caracteres).`);
+    $("go").disabled = true; $("go").textContent = "Aguarde...";
     const r = mode === "in" ? await sb.auth.signInWithPassword({ email, password }) : await sb.auth.signUp({ email, password, options: { data: { name: ($("nm") ? $("nm").value.trim() : "") } } });
-    if (r.error) return viewAuth(mode, r.error.message);
+    if (r.error) return err(ptErr(r.error.message));
     if (mode === "up" && $("ic") && $("ic").value.trim()) sessionStorage.setItem("pendingCode", $("ic").value.trim());
-    if (mode === "up" && !r.data.session) return viewAuth("in", "Conta criada. Confirme pelo e-mail e depois entre.");
+    if (mode === "up" && !r.data.session) return viewAuth("in", "Conta criada. Confirme pelo e-mail e depois entre.", { em: email });
     boot();
   };
 }
@@ -106,44 +117,43 @@ function viewSetup(msg = "") {
   <label style="margin-top:20px">Já tem um código de convite?</label><input id="cd" placeholder="ex: a1b2c3d4"><button class="btn sec" id="jn">Entrar na família</button>
   <div class="err">${esc(msg)}</div><button class="link" id="out">Sair</button></div></div>`;
   $("cr").onclick = async () => { const { error } = await sb.rpc("create_household", { p_name: $("hn").value.trim() || "Minha família" }); error ? viewSetup(error.message) : boot(); };
-  $("jn").onclick = async () => { const { data, error } = await sb.rpc("join_household", { p_code: $("cd").value }); if (error) return viewSetup(joinErr(error)); try { localStorage.setItem("hid_" + S.user.id, data); } catch (e) {} boot(); };
+  $("jn").onclick = async () => { const { data, error } = await sb.rpc("join_household", { p_code: $("cd").value }); if (error || !data) return viewSetup(joinErr(error || { message: "codigo invalido" })); try { localStorage.setItem("hid_" + S.user.id, data); } catch (e) {} boot(); };
   $("out").onclick = async () => { await sb.auth.signOut(); viewAuth(); };
 }
 
-const joinErr = e => /codigo/i.test(e.message) ? "Código inválido ou vencido. Peça um novo para quem convidou (Conta > Gerar novo código)." : e.message;
+const joinErr = e => /codigo/i.test(e.message) ? "Código inválido ou vencido. Peça um novo para quem convidou (menu do seu nome > Família e convites > Gerar novo código)." : ptErr(e.message);
 
 /* ---------- dados ---------- */
-// o Supabase devolve no maximo 1.000 linhas por consulta: busca em paginas ate trazer tudo
-async function allRows(mk) {
-  const data = [];
-  for (;;) {
-    const r = await mk().order("id").range(data.length, data.length + 999);
-    if (r.error) return { data: null, error: r.error };
-    data.push(...(r.data || [])); if ((r.data || []).length < 1000) return { data, error: null };
-  }
-}
 async function loadAll() {
-  S.year = S.month.slice(0, 4);
+  const Y = S.month.slice(0, 4); S.tried = Y;
   const [t, r, g, p, tr, te, ins] = await Promise.all([
-    allRows(() => sb.from("transactions").select("*").eq("household_id", S.hid).gte("date", (Number(S.year) - 1) + "-12-01").lte("date", (Number(S.year) + 1) + "-01-31").order("date")),
+    pageAll(() => sb.from("transactions").select("*").eq("household_id", S.hid).or(`and(ref_month.gte.${Y}-01,ref_month.lte.${Y}-12),and(ref_month.is.null,date.gte.${Y}-01-01,date.lte.${Y}-12-31)`).order("date").order("id")),
     sb.from("recurring").select("*").eq("household_id", S.hid).order("due_day"),
     sb.from("goals").select("*").eq("household_id", S.hid).order("name"),
     sb.from("projects").select("*").eq("household_id", S.hid).order("name"),
     sb.from("trips").select("*").eq("household_id", S.hid).order("start_date", { ascending: false, nullsFirst: false }),
-    allRows(() => sb.from("trip_expenses").select("*").eq("household_id", S.hid).order("date", { nullsFirst: false }).order("created_at")),
-    allRows(() => sb.from("transactions").select("*").eq("household_id", S.hid).not("group_id", "is", null))
+    pageAll(() => sb.from("trip_expenses").select("*").eq("household_id", S.hid).order("date", { nullsFirst: false }).order("created_at").order("id")),
+    pageAll(() => sb.from("transactions").select("*").eq("household_id", S.hid).not("group_id", "is", null).order("id"))
   ]);
   const err = t.error || r.error || g.error || p.error;
-  if (err) { toast("Erro ao carregar: " + err.message); if (t.error || r.error) return; }
+  S.loadErr = err ? ptErr(err.message) : "";
+  if (err) { toast("Erro ao carregar: " + S.loadErr); if (t.error || r.error) { if (S.year && Y !== S.year) S.month = S.year + S.month.slice(4); S.year = S.year || Y; return; } }
+  S.year = Y;
   S.tx = t.data || []; S.rec = r.data || []; S.goals = g.data || []; S.proj = p.data || []; S.trips = tr.error ? [] : tr.data || []; S.texp = te.error ? [] : te.data || []; S.inst = ins.error ? [] : ins.data || []; S.tripsErr = !!(tr.error || te.error);
 }
 async function refresh() { await loadAll(); render(); }
-async function run(q, okMsg) { const { error } = await q; if (error) { toast("Erro: " + error.message); return false; } if (okMsg) toast(okMsg); return true; }
+let busy = false;
+async function run(q, okMsg, free) {
+  if (!free) { if (busy) return false; busy = true; }
+  try { const { error } = await q; if (error) { toast("Erro: " + ptErr(error.message)); return false; } if (okMsg) toast(okMsg); return true; }
+  finally { if (!free) busy = false; }
+}
+async function pageAll(mk) { const out = []; for (let i = 0; i < 50000; i += 1000) { const { data, error } = await mk().range(i, i + 999); if (error) return { data: null, error }; out.push(...data); if (data.length < 1000) break; } return { data: out, error: null }; }
 
 /* ---------- estrutura ---------- */
 function topHero(inner, small) {
   return `<div class="hero ${small ? "small" : ""}"><div class="wrap"><div class="bar"><div class="logo">💰 ${esc(S.hname)}<small>Controle financeiro</small></div>
-  <button class="usrbtn" data-act="menu"><i>${esc(uname()[0].toUpperCase())}</i><span>${esc(uname().split(" ")[0])}</span><em>▾</em></button></div>${inner}</div></div>`;
+  <button class="usrbtn" data-act="menu"><i>${esc([...uname()][0].toUpperCase())}</i><span>${esc(uname().split(" ")[0])}</span><em>▾</em></button></div>${inner}</div></div>`;
 }
 const monthBar = () => `<div class="month"><button data-act="pm">‹</button><span>${mlabel(S.month)}</span><button data-act="nm">›</button></div>`;
 function nav() {
@@ -152,10 +162,11 @@ function nav() {
 }
 function render() {
   if (window.__rec) return viewRecovery();
-  if (S.month.slice(0, 4) !== S.year && S.tab !== "acct") return refresh();
+  if (S.month.slice(0, 4) !== S.tried && S.tab !== "acct") return refresh();
   const v = { home: viewHome, list: viewList, bills: viewBills, goals: viewGoals, acct: viewAcct }[S.tab]();
-  $app.innerHTML = v + (S.tab === "acct" ? "" : nav());
-  window.scrollTo(0, 0);
+  const ban = S.loadErr ? `<div class="alert red" style="margin:10px 14px"><span class="ic">⚠️</span><div><b>Não consegui carregar os dados</b>${esc(S.loadErr)}<button class="btn sm" data-act="retry" style="margin-top:8px">Tentar de novo</button></div></div>` : "";
+  $app.innerHTML = ban + v + (S.tab === "acct" ? "" : nav());
+  const key = S.tab + (S.trip || "") + S.sub + (S.at || ""); if (key !== S.lastKey) window.scrollTo(0, 0); S.lastKey = key;
 }
 
 /* ---------- inicio ---------- */
@@ -164,7 +175,7 @@ function alerts(st) {
   if (st.ent === 0 && st.sai > 0) out.push(["amb", "💬", "Sem entradas neste mês", "Lance seu salário para o saldo ficar correto."]);
   if (st.ent > 0 && st.saldo < 0) out.push(["red", "🚨", `O mês fecha em ${brl(st.saldo)}`, "As saídas lançadas passam das entradas. Veja o que dá para adiar ou cortar."]);
   else if (st.pct >= 90) out.push(["amb", "⚠️", `${st.pct}% da renda comprometida`, "Margem apertada. Evite novos gastos neste mês."]);
-  const late = st.l.filter(t => t.type === "saida" && !t.paid && t.date < t0 && isNow);
+  const late = S.tx.filter(t => t.type === "saida" && !t.paid && t.date < t0 && isNow && !/cart[aã]o/i.test(t.method || "") && mref(t) <= S.month);
   if (late.length) out.push(["red", "⏰", `${late.length} conta(s) com vencimento passado`, `Somam ${brl(late.reduce((a, t) => a + +t.amount, 0))}. Se já pagou, toque no círculo para marcar.`]);
   if (isNow) {
     const lim = new Date(); lim.setDate(lim.getDate() + 5);
@@ -172,10 +183,11 @@ function alerts(st) {
     const soon = st.l.filter(t => t.type === "saida" && !t.paid && t.date >= t0 && t.date <= lm);
     if (soon.length) out.push(["amb", "📅", `${soon.length} conta(s) vencem em até 5 dias`, soon.slice(0, 3).map(t => esc(t.description)).join(", ") + ` — ${brl(soon.reduce((a, t) => a + +t.amount, 0))}`]);
   }
+  if (isNow && S.rec.length) { const done = new Set(S.tx.filter(t => inMonth(t, S.month)).map(t => t.recurring_id).filter(Boolean)), falta = S.rec.filter(r => r.active && !done.has(r.id)).length; if (falta) out.push(["nu", "📌", `${falta} conta(s) fixa(s) ainda não lançadas neste mês`, 'Vá na aba Contas e toque em "Gerar contas do mês".']); }
   const res = S.goals.find(g => g.kind === "reserva");
-  if (!res) out.push(["nu", "🛟", "Você ainda não tem reserva de emergência", "Crie essa meta na aba Metas. Sugestão: começar com R$ 300 por mês."]);
+  if (!res) out.push(["nu", "🛟", "Você ainda não tem reserva de emergência", "Crie essa meta na aba Planos > Metas. Sugestão: começar com R$ 300 por mês."]);
   else if (+res.saved < +res.target) out.push(["nu", "🛟", `Reserva em ${Math.round(res.saved / res.target * 100)}%`, `Faltam ${brl(res.target - res.saved)} para a meta.`]);
-  const fut = S.tx.filter(t => t.group_id && mref(t) > S.month);
+  const fut = S.tx.filter(t => t.group_id && !t.paid && mref(t) > S.month && mref(t).slice(0, 4) === S.year);
   if (fut.length) out.push(["nu", "💳", `${fut.length} parcela(s) ainda por vir neste ano`, `Somam ${brl(fut.reduce((a, t) => a + +t.amount, 0))} já comprometidos.`]);
   if (st.saldo > 0 && st.pct < 70 && st.ent > 0) out.push(["grn", "✅", "Mês no azul", `Sobram ${brl(st.saldo)}. Que tal separar uma parte para a reserva?`]);
   return out.map(a => `<div class="alert ${a[0]}"><span class="ic">${a[1]}</span><div><b>${a[2]}</b>${a[3]}</div></div>`).join("");
@@ -196,14 +208,15 @@ function viewHome() {
   // vencimentos
   const prox = st.l.filter(t => t.type === "saida" && !t.paid).slice(0, 6);
   // cartoes
-  const card = {}; st.l.filter(t => t.method && t.method.startsWith("Cartão") && t.type === "saida").forEach(t => card[t.method] = (card[t.method] || 0) + +t.amount);
+  const card = {}; st.l.filter(t => t.method && /cart[aã]o/i.test(t.method) && t.type === "saida").forEach(t => card[t.method] = (card[t.method] || 0) + +t.amount);
   const cardHtml = Object.keys(card).length ? `<div class="card"><h3>💳 Cartões neste mês</h3>${Object.entries(card).map(([k, v]) => `<div class="tx" style="cursor:default"><div class="ico">💳</div><div class="d"><b>${esc(k)}</b><small>lançamentos no cartão</small></div><div class="v">${brl(v)}</div></div>`).join("")}</div>` : "";
-  const ye = data.reduce((a, d) => a + d.ent, 0), ys = data.reduce((a, d) => a + d.sai, 0), gs = S.goals.reduce((a, g) => a + +g.saved, 0), gt = S.goals.reduce((a, g) => a + +g.target, 0),
+  const ye = data.reduce((a, d) => a + d.ent, 0), ys = data.reduce((a, d) => a + d.sai, 0), gs = S.goals.reduce((a, g) => a + +g.saved, 0), gtg = S.goals.filter(g => +g.target > 0), gt = gtg.reduce((a, g) => a + +g.target, 0), gsT = gtg.reduce((a, g) => a + +g.saved, 0),
     pok = S.proj.filter(p => p.done).length, tv = S.texp.reduce((a, e) => a + +e.amount, 0);
   const k = (e, l, v, sub, act, t, s2) => `<button class="kpi" data-act="${act}" data-t="${t}"${s2 ? ` data-s="${s2}"` : ""}><span class="e">${e}</span><small>${l}</small><b>${v}</b><em>${sub}</em></button>`;
-  const kpis = `<div class="kpis full">${k("📆", "Saldo de " + S.year, brl(ye - ys), `entrou ${brl(ye)} · saiu ${brl(ys)}`, "go", "list")}${k("🎯", "Guardado nas metas", brl(gs), gt > 0 ? `de ${brl(gt)} (${Math.round(gs / gt * 100)}%)` : `${S.goals.length} meta(s)`, "go", "goals", "goals")}${k("✅", "Projetos", `${pok}/${S.proj.length}`, "concluídos", "go", "goals", "proj")}${k("✈️", "Viagens", brl(tv), `${S.trips.length} viagem(ns)`, "go", "goals", "trips")}</div>`;
+  const kpis = `<div class="kpis full">${k("📆", "Saldo de " + S.year, brl(ye - ys), `entrou ${brl(ye)} · saiu ${brl(ys)}`, "go", "list")}${k("🎯", "Guardado nas metas", brl(gs), gt > 0 ? `${Math.round(gsT / gt * 100)}% das metas com valor` : `${S.goals.length} meta(s)`, "go", "goals", "goals")}${k("✅", "Projetos", `${pok}/${S.proj.length}`, "concluídos", "go", "goals", "proj")}${k("✈️", "Viagens", brl(tv), `${S.trips.length} viagem(ns)`, "go", "goals", "trips")}</div>`;
+  const welcome = !S.tx.length ? `<div class="card full" style="text-align:center"><h3 style="justify-content:center">👋 Bem-vindo(a)!</h3><div class="hint" style="margin-top:0">Comece lançando sua primeira entrada (salário) ou despesa.</div><button class="btn" data-act="newtx">+ Fazer o primeiro lançamento</button></div>` : "";
   return hero + `<div class="wrap up"><div class="cols">
-  ${kpis}
+  ${welcome}${kpis}
   <div class="full">${alerts(st)}</div>
   <div class="card full"><h3>Ano de ${S.year}<span class="legend"><span><i style="background:var(--pp)"></i>Entradas</span><span><i style="background:var(--nu)"></i>Saídas</span></span></h3>${chart}</div>
   <div class="card"><h3>Para onde foi o dinheiro</h3>${catHtml}</div>
@@ -224,7 +237,7 @@ function viewList() {
   let l = st.l;
   if (S.filter === "entrada") l = l.filter(t => t.type === "entrada");
   if (S.filter === "saida") l = l.filter(t => t.type === "saida");
-  if (S.filter === "pend") l = l.filter(t => !t.paid);
+  if (S.filter === "pend") l = l.filter(t => t.type === "saida" && !t.paid);
   const days = {}; l.slice().sort((a, b) => a.date < b.date ? 1 : -1).forEach(t => (days[t.date] = days[t.date] || []).push(t));
   const chip = (k, n) => `<button class="chip ${S.filter === k ? "on" : ""}" data-act="filter" data-k="${k}">${n}</button>`;
   return topHero(monthBar(), true) + `<div class="wrap up s"><div class="chips">${chip("all", "Tudo")}${chip("entrada", "Entradas")}${chip("saida", "Saídas")}${chip("pend", "A pagar")}</div>
@@ -240,8 +253,8 @@ function txSheet(t) {
   <label>Data</label><input id="f-dt" type="date" value="${t?.date || today()}">
   <label>Mês de referência</label><input id="f-rm" type="month" value="${refv}"><div class="hint">É o mês em que esta despesa conta nos totais. Muda sozinho com a data, mas você pode escolher outro (ex: compra de hoje que só entra em janeiro).</div>
   ${showCat ? `<label>Categoria</label><select id="f-ct">${opts(type === "saida" ? CATS_OUT : CATS_IN, t?.category)}</select>` : `<button class="btn sec" type="button" id="f-addcat" style="margin-top:14px">🏷️ + Adicionar categoria (opcional)</button>`}
-  <label>Forma de pagamento</label><select id="f-mt">${opts(METHODS, t?.method)}</select>
-  ${!edit && type === "saida" ? `<label>Parcelas (1 = à vista)</label><input id="f-pc" type="number" min="1" max="48" value="1"><div class="hint">O valor informado é o de cada parcela. As próximas vão para os meses seguintes.</div>` : ""}
+  <label>Forma de pagamento</label><select id="f-mt">${opts(METHODS, t?.method || (() => { try { return localStorage.getItem("lastMethod"); } catch (e) { return null; } })())}</select>
+  ${!edit && type === "saida" ? `<label>Parcelas (1 = à vista)</label><input id="f-pc" type="number" min="1" max="48" value="1"><div class="hint" id="f-ph">O valor informado é o de cada parcela. As próximas vão para os meses seguintes.</div>` : ""}
   <label class="ck"><input type="checkbox" id="f-pd" ${t?.paid ? "checked" : ""}> ${type === "entrada" ? "Já recebi" : "Já está pago"}</label>
   <button class="btn" id="f-sv">${edit ? "Salvar alterações" : "Lançar"}</button>${edit ? `<button class="btn del" id="f-dl">Excluir</button>` : ""}`;
   const bind = () => {
@@ -249,22 +262,25 @@ function txSheet(t) {
     const back = k => { $("f-vl").value = k.v; $("f-ds").value = k.d; $("f-dt").value = k.dt; $("f-rm").value = k.rm; $("f-mt").value = k.mt; if (k.pc !== null && $("f-pc")) $("f-pc").value = k.pc; $("f-pd").checked = k.pd; };
     document.querySelectorAll("#sg [data-ty]").forEach(b => b.onclick = () => { const k = snap(); refv = k.rm || refv; type = b.dataset.ty; draw(); back(k); });
     if ($("f-addcat")) $("f-addcat").onclick = () => { const k = snap(); refv = k.rm || refv; showCat = true; draw(); back(k); };
+    const ph = () => { const e = $("f-ph"), n = Math.min(48, parseInt($("f-pc") && $("f-pc").value) || 1), v = parseMoney($("f-vl").value); if (e) e.textContent = n > 1 && v > 0 ? `${n}x de ${brl(v)} = total ${brl(v * n)}. Cada parcela vai para um mês.` : "O valor informado é o de cada parcela. As próximas vão para os meses seguintes."; };
+    if ($("f-pc")) { $("f-pc").oninput = ph; $("f-vl").oninput = ph; ph(); }
+    if (!edit && $("f-vl") && !$("f-vl").value) $("f-vl").focus();
     $("f-dt").onchange = () => { if (!refTouched && $("f-dt").value) $("f-rm").value = $("f-dt").value.slice(0, 7); };
     $("f-rm").onchange = () => { refTouched = true; };
     $("f-sv").onclick = async () => {
       const description = $("f-ds").value.trim(), amount = parseMoney($("f-vl").value), date = $("f-dt").value;
       if (!description || amount <= 0 || !date) return toast("Preencha valor, descrição e data.");
+      try { localStorage.setItem("lastMethod", $("f-mt").value); } catch (e) {}
       const rm = $("f-rm").value || date.slice(0, 7), base = { description, amount, date, type, category: $("f-ct") ? $("f-ct").value : "Sem categoria", method: $("f-mt").value, paid: $("f-pd").checked, ref_month: rm };
       if (edit) { if (await run(sb.from("transactions").update(base).eq("id", t.id), "Salvo")) { closeSheet(); refresh(); } return; }
-      const n = type === "saida" ? Math.max(1, parseInt($("f-pc").value) || 1) : 1, gid = n > 1 ? crypto.randomUUID() : null;
+      const n = type === "saida" ? Math.min(48, Math.max(1, parseInt($("f-pc").value) || 1)) : 1, gid = n > 1 ? crypto.randomUUID() : null;
       const rows = Array.from({ length: n }, (_, i) => ({ ...base, household_id: S.hid, date: addMonths(date, i), ref_month: shift(rm, i), installment_no: n > 1 ? i + 1 : null, installment_total: n > 1 ? n : null, group_id: gid, paid: base.paid && i === 0 }));
       if (await run(sb.from("transactions").insert(rows), n > 1 ? `${n} parcelas lançadas` : "Lançado!")) { closeSheet(); S.month = rm; refresh(); }
     };
     if (edit) $("f-dl").onclick = async () => {
-      let all = false;
-      if (t.group_id && confirm("Compra parcelada. OK = apagar TODAS as parcelas. Cancelar = escolher só esta.")) all = true;
-      else if (!confirm("Excluir este lançamento?")) return;
-      if (await run(all ? sb.from("transactions").delete().eq("group_id", t.group_id) : sb.from("transactions").delete().eq("id", t.id), "Excluído")) { closeSheet(); refresh(); }
+      const del = async all => { if (await run(all ? sb.from("transactions").delete().eq("group_id", t.group_id) : sb.from("transactions").delete().eq("id", t.id), "Excluído")) { closeSheet(); refresh(); } };
+      if (!t.group_id) { if (confirm("Excluir este lançamento?")) del(false); return; }
+      sheet("Excluir compra parcelada", `<div class="hint" style="margin-top:0">${esc(t.description)} — parcela ${t.installment_no}/${t.installment_total}</div><button class="btn del" id="d-one">Só esta parcela</button><button class="btn del" id="d-all">Todas as ${t.installment_total} parcelas</button><button class="btn sec" id="d-no">Cancelar</button>`, () => { $("d-one").onclick = () => del(false); $("d-all").onclick = () => del(true); $("d-no").onclick = closeSheet; });
     };
   };
   const draw = () => { const sh = document.querySelector("#ov .sh"); if (!sh) return; const keep = sh.querySelector(".top").outerHTML; sh.innerHTML = `<div class="grab"></div>` + keep + body(); document.getElementById("shx").onclick = closeSheet; bind(); };
@@ -278,7 +294,7 @@ function viewBills() {
   return topHero(monthBar() + `<div class="bal"><small>Total de contas fixas</small><b>${brl(total)}</b></div>`, true) + `<div class="wrap up s">
   ${falta.length ? `<div class="card"><b>${falta.length} conta(s) ainda não geradas em ${mlabel(S.month)}</b><button class="btn" data-act="genrec">Gerar contas do mês</button></div>` : ""}
   <div class="card"><h3>Contas fixas <small>${S.rec.length}</small></h3>${S.rec.length ? S.rec.map(r => `<div class="tx" style="cursor:pointer" data-act="edrec" data-id="${r.id}"><div class="ico">${ICON[r.category] || "📌"}</div><div class="d"><b>${esc(r.name)}</b><small>vence dia ${r.due_day} · ${esc(r.category)}${done.has(r.id) ? " · gerada" : ""}${r.active ? "" : " · pausada"}</small></div><div class="v">${brl(r.amount)}</div></div>`).join("") : '<div class="empty">Nenhuma conta fixa ainda.</div>'}
-  <button class="btn sec" data-act="newrec">+ Nova conta fixa</button>${S.rec.length ? "" : '<button class="btn" data-act="tplrec">Carregar modelo</button>'}</div>${instHtml()}</div>`;
+  <button class="btn sec" data-act="newrec">+ Nova conta fixa</button>${S.rec.length ? "" : '<button class="btn" data-act="tplrec">Carregar modelo de contas</button>'}</div>${instHtml()}</div>`;
 }
 function recSheet(r) {
   const edit = !!r;
@@ -328,15 +344,16 @@ function goalSheet(g, k) {
   });
 }
 function saveSheet(g) {
-  sheet("Guardar em " + esc(g.name), `<label>Quanto você guardou agora?</label><input class="money" id="s-v" inputmode="decimal" placeholder="R$ 0,00"><div class="hint">Use valor negativo (ex: -100) para retirar.</div><button class="btn" id="s-s">Guardar</button>`, () => {
-    $("s-s").onclick = async () => { const v = parseMoney($("s-v").value.replace("-", "")) * ($("s-v").value.includes("-") ? -1 : 1); if (!v) return toast("Informe o valor."); if (await run(sb.from("goals").update({ saved: Math.max(0, +g.saved + v) }).eq("id", g.id), "Guardado")) { closeSheet(); refresh(); } };
+  sheet("Meta: " + esc(g.name), `<div class="hint" style="margin-top:0">Guardado até agora: <b>${brl(g.saved)}</b></div><label>Valor</label><input class="money" id="s-v" inputmode="decimal" placeholder="R$ 0,00"><button class="btn" id="s-s">+ Guardar</button><button class="btn sec" id="s-r">− Retirar</button>`, () => {
+    const go = async sign => { const v = Math.abs(parseMoney($("s-v").value)); if (!v) return toast("Informe o valor."); if (await run(sb.from("goals").update({ saved: Math.max(0, r2(+g.saved + sign * v)) }).eq("id", g.id), sign > 0 ? "Guardado" : "Retirado")) { closeSheet(); refresh(); } };
+    $("s-s").onclick = () => go(1); $("s-r").onclick = () => go(-1);
   });
 }
 function projHtml() {
   const tot = S.proj.length, ok = S.proj.filter(p => p.done).length, falta = S.proj.filter(p => !p.done).reduce((a, p) => a + +p.cost, 0);
   return `<div class="card"><div class="prog" style="margin-top:0"><div class="t"><b>${ok}/${tot} concluídos</b><span>${tot ? Math.round(ok / tot * 100) : 0}%</span></div><div class="track"><i style="width:${tot ? ok / tot * 100 : 0}%"></i></div><div class="s"><span>Custo estimado dos pendentes</span><b>${brl(falta)}</b></div></div>
   ${S.proj.map(p => `<div class="tx"><button class="chk ${p.done ? "on" : ""}" data-act="ptog" data-id="${p.id}">${p.done ? "✓" : ""}</button><div class="d" style="cursor:pointer" data-act="edproj" data-id="${p.id}"><b style="${p.done ? "text-decoration:line-through;color:var(--mut)" : ""}">${esc(p.name)}</b><small><span class="tag">${esc(p.category)}</span></small></div><div class="v">${+p.cost > 0 ? brl(p.cost) : ""}</div></div>`).join("") || '<div class="empty">Nenhum projeto ainda.</div>'}
-  <button class="btn sec" data-act="newproj">+ Novo projeto</button>${tot ? "" : '<button class="btn" data-act="tplproj">Carregar modelo</button>'}</div>`;
+  <button class="btn sec" data-act="newproj">+ Novo projeto</button>${tot ? "" : '<button class="btn" data-act="tplproj">Carregar projetos de exemplo</button>'}</div>`;
 }
 function projSheet(p) {
   const edit = !!p, cats = ["Espiritual", "Celebração", "Lazer", "Educação", "Saúde", "Patrimônio", "Carreira", "Renda extra", "Família", "Outros"];
@@ -363,13 +380,13 @@ function tripsHtml() {
 }
 function viewTrip() {
   const t = S.trips.find(x => x.id === S.trip), ex = S.texp.filter(e => e.trip_id === t.id), tot = ex.reduce((a, e) => a + +e.amount, 0), b = +t.budget;
-  const dias = new Set(ex.filter(e => e.date).map(e => e.date)).size;
+  const dias = new Set(ex.filter(e => e.date).map(e => e.date)).size, totD = ex.filter(e => e.date).reduce((a, e) => a + +e.amount, 0);
   const by = {}; ex.forEach(e => by[e.category || "Sem categoria"] = (by[e.category || "Sem categoria"] || 0) + +e.amount);
   const cats = Object.entries(by).sort((a, c) => c[1] - a[1]);
   const grp = {}; ex.forEach(e => (grp[e.date || "0"] = grp[e.date || "0"] || []).push(e));
   const keys = Object.keys(grp).sort((a, c) => a === "0" ? 1 : c === "0" ? -1 : a.localeCompare(c));
   const hero = topHero(`<div class="bal" style="margin-top:14px"><small>✈️ ${esc(t.name)}</small><b>${brl(tot)}</b></div>
-  <div class="pill-row"><span class="pill">🧾 <b>${ex.length}</b> despesas</span>${dias ? `<span class="pill">📅 média/dia <b>${brl(tot / dias)}</b></span>` : ""}${b > 0 ? `<span class="pill">${tot > b ? "⚠️ estourou" : "💚 resta"} <b>${brl(Math.abs(b - tot))}</b></span>` : ""}</div>`, true);
+  <div class="pill-row"><span class="pill">🧾 <b>${ex.length}</b> despesas</span>${dias ? `<span class="pill">📅 média/dia <b>${brl(totD / dias)}</b></span>` : ""}${b > 0 ? `<span class="pill">${tot > b ? "⚠️ estourou" : "💚 resta"} <b>${brl(Math.abs(b - tot))}</b></span>` : ""}</div>`, true);
   return hero + `<div class="wrap up s"><div class="card" style="display:flex;gap:8px"><button class="btn sec" style="margin:0" data-act="closetrip">← Viagens</button><button class="btn" style="margin:0" data-act="newexp">+ Despesa</button></div>
   ${t.notes ? `<div class="card"><small style="color:var(--mut)">${esc(t.notes)}</small></div>` : ""}
   ${cats.length ? `<div class="card"><h3>Por categoria</h3>${cats.map(([c, v], i) => `<div class="cat"><div class="t"><span>${ICON[c] || "📦"} ${esc(c)}</span><b>${brl(v)}</b></div><div class="track"><i style="width:${v / tot * 100}%;background:${PALETTE[i % PALETTE.length]}"></i></div></div>`).join("")}</div>` : ""}
@@ -415,7 +432,7 @@ function expSheet(e, date) {
 
 
 /* ---------- exportar ---------- */
-const XLSX_URL = "https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js";
+const XLSX_URL = "vendor/xlsx.full.min.js";
 async function exportData() {
   toast("Preparando a planilha...");
   let all; try { all = await Promise.all(["transactions", "recurring", "goals", "projects", "trips", "trip_expenses"].map(fetchAll)); } catch (e) { return alert("Exportação cancelada, para não gerar uma planilha incompleta.\n\n" + e.message); }
@@ -446,7 +463,7 @@ function viewAcct() {
       <button class="btn sec" data-act="newcode">🔄 Gerar novo código (o atual deixa de valer)</button></div>
       <div class="card"><h3>Entrar em outra família</h3><div class="hint" style="margin-top:0">Recebeu um código de convite? Digite aqui para ver os dados dessa família.</div><input id="jc" placeholder="código de convite" autocomplete="off"><button class="btn sec" data-act="joinfam">Entrar com o código</button></div>`,
     dados: `<div class="card"><h3>Relatórios e dados</h3><button class="btn" data-act="report" style="margin-top:0">📄 Relatórios (por mês ou período)</button><button class="btn sec" data-act="import">📥 Importar fatura do cartão (CSV)</button><button class="btn sec" data-act="export">⬇️ Exportar todos os meus dados</button><div class="hint">A exportação baixa uma planilha (.xlsx) com tudo: lançamentos, contas fixas, metas, projetos, viagens e despesas de viagem.</div></div>`,
-    seg: `<div class="card"><h3>Trocar senha</h3><label style="margin-top:0">Nova senha (mínimo 6 caracteres)</label><input id="np" type="text" autocomplete="off" placeholder="digite a nova senha"><button class="btn sec" data-act="newpw">Salvar nova senha</button></div>
+    seg: `<div class="card"><h3>Trocar senha</h3><label style="margin-top:0">Nova senha (mínimo 8 caracteres)</label><input id="np" type="password" autocomplete="new-password" placeholder="digite a nova senha (mínimo 8)"><button class="btn sec" data-act="newpw">Salvar nova senha</button></div>
       <div class="card"><button class="btn del" data-act="logout" style="margin-top:0">Sair da conta</button></div>`
   };
   return topHero(`<div class="bal" style="margin-top:14px"><small>Minha conta</small><b style="font-size:22px">${esc(uname())}</b><small>${esc(S.user.email)}</small></div>`, true) + `<div class="wrap up s">
@@ -465,7 +482,7 @@ function userMenu() {
     const k = b.dataset.k; closeMenu();
     if (["perfil", "familia", "seg"].includes(k)) { S.tab = "acct"; S.at = k; render(); }
     else if (k === "report") reportSheet(); else if (k === "import") importSheet(); else if (k === "export") exportData();
-    else if (k === "logout") { await sb.auth.signOut(); S.hid = null; viewAuth(); }
+    else if (k === "logout") { try { localStorage.removeItem("hid_" + S.user.id); } catch (e) {} await sb.auth.signOut(); S.hid = null; S.tx = []; S.inst = []; viewAuth(); }
   });
 }
 const closeMenu = () => { const m = document.getElementById("um"); if (m) m.remove(); };
@@ -476,7 +493,7 @@ document.addEventListener("click", async e => {
   const a = el.dataset.act, id = el.dataset.id;
   if (a === "pay") {
     e.stopPropagation(); const t = S.tx.find(x => x.id === id); t.paid = !t.paid; render();
-    if (!(await run(sb.from("transactions").update({ paid: t.paid }).eq("id", id)))) refresh(); return;
+    if (!(await run(sb.from("transactions").update({ paid: t.paid }).eq("id", id), "", true))) refresh(); return;
   }
   const A = {
     tab: () => { S.tab = el.dataset.t; S.trip = null; render(); }, acct: () => { S.tab = "acct"; S.at = "perfil"; render(); }, menu: () => userMenu(), at: () => { S.at = el.dataset.s; render(); },
@@ -484,18 +501,19 @@ document.addEventListener("click", async e => {
     back: () => { S.tab = "home"; render(); },
     pm: () => { S.month = shift(S.month, -1); render(); }, nm: () => { S.month = shift(S.month, 1); render(); }, gom: () => { S.month = el.dataset.m; render(); },
     filter: () => { S.filter = el.dataset.k; render(); }, sub: () => { S.sub = el.dataset.s; render(); },
-    newtx: () => txSheet(), edtx: () => txSheet(S.tx.find(x => x.id === id)),
+    newtx: () => txSheet(), edtx: () => { const t = S.tx.find(x => x.id === id) || S.inst.find(x => x.id === id); t && txSheet(t); },
     newrec: () => recSheet(), edrec: () => recSheet(S.rec.find(x => x.id === id)),
     newgoal: () => goalSheet(null, el.dataset.k), edgoal: () => goalSheet(S.goals.find(x => x.id === id)), gsave: () => saveSheet(S.goals.find(x => x.id === id)),
     go: () => { S.tab = el.dataset.t; if (el.dataset.s) S.sub = el.dataset.s; S.trip = null; render(); },
     opentrip: () => { S.trip = id; render(); }, closetrip: () => { S.trip = null; render(); }, newtrip: () => tripSheet(), edtrip: () => tripSheet(S.trips.find(x => x.id === id)),
     newexp: () => expSheet(), edexp: () => expSheet(S.texp.find(x => x.id === id)),
     newproj: () => projSheet(), edproj: () => projSheet(S.proj.find(x => x.id === id)),
-    newpw: async () => { const p = $("np").value; if (p.length < 6) return toast("A senha precisa ter pelo menos 6 caracteres."); const { error } = await sb.auth.updateUser({ password: p }); error ? toast("Erro: " + error.message) : (toast("Senha trocada! Use a nova no celular."), $("np").value = ""); },
+    newpw: async () => { const p = $("np").value; if (p.length < 8) return toast("A senha precisa ter pelo menos 8 caracteres."); const { error } = await sb.auth.updateUser({ password: p }); error ? toast("Erro: " + ptErr(error.message)) : (toast("Senha trocada! Use a nova no celular."), $("np").value = "", sb.auth.signOut({ scope: "others" })); },
     joinfam: async () => {
       const c = $("jc").value.trim(); if (!c) return toast("Digite o código.");
+      if (!confirm("Entrar nesta família? Você passa a ver os dados dela. Os dados desta família continuam salvos.")) return;
       const { data, error } = await sb.rpc("join_household", { p_code: c });
-      if (error) return toast(joinErr(error));
+      if (error || !data) return toast(joinErr(error || { message: "codigo invalido" }));
       try { localStorage.setItem("hid_" + S.user.id, data); } catch (e) {}
       S.tab = "home"; toast("Você entrou na família."); boot();
     },
@@ -505,12 +523,14 @@ document.addEventListener("click", async e => {
       if (error) return toast("Erro: " + error.message + " (rode o schema_v5.sql no Supabase)");
       S.code = data.code; S.exp = data.expires; render(); toast("Novo código gerado.");
     },
+    retry: () => refresh(),
     export: () => exportData(), report: () => reportSheet(), import: () => importSheet(),
-    logout: async () => { await sb.auth.signOut(); S.hid = null; viewAuth(); },
+    logout: async () => { try { localStorage.removeItem("hid_" + S.user.id); } catch (e) {} await sb.auth.signOut(); S.hid = null; S.tx = []; S.inst = []; viewAuth(); },
     genrec: async () => {
       if (window.__gen) return; window.__gen = true;
       try {
-        const { data: ex } = await sb.from("transactions").select("recurring_id").eq("household_id", S.hid).eq("ref_month", S.month).not("recurring_id", "is", null);
+        const { data: ex, error: xe } = await sb.from("transactions").select("recurring_id").eq("household_id", S.hid).eq("ref_month", S.month).not("recurring_id", "is", null);
+        if (xe) return toast("Erro: " + ptErr(xe.message));
         const done = new Set((ex || []).map(t => t.recurring_id)), [y, m] = S.month.split("-").map(Number), last = new Date(y, m, 0).getDate();
         const rows = S.rec.filter(r => r.active && !done.has(r.id)).map(r => ({ household_id: S.hid, date: `${S.month}-${String(Math.min(r.due_day, last)).padStart(2, "0")}`, description: r.name, amount: r.amount, type: "saida", category: r.category, method: "Boleto", recurring_id: r.id, ref_month: S.month }));
         if (!rows.length) { toast("Todas as contas do mês já foram geradas."); return refresh(); }
@@ -522,7 +542,7 @@ document.addEventListener("click", async e => {
     tplrec: async () => { if (await run(sb.from("recurring").insert(TPL_REC.map(([name, amount, due_day, category]) => ({ household_id: S.hid, name, amount, due_day, category }))), "Modelo carregado. Ajuste os valores.")) refresh(); },
     tplgoal: async () => { const k = el.dataset.k; if (await run(sb.from("goals").insert(TPL_GOALS.filter(g => g[0] === k).map(([kind, name, target]) => ({ household_id: S.hid, kind, name, target }))), "Modelo carregado")) refresh(); },
     tplproj: async () => { if (await run(sb.from("projects").insert(TPL_PROJ.map(([name, category, cost]) => ({ household_id: S.hid, name, category, cost }))), "Projetos carregados")) refresh(); },
-    ptog: async () => { const p = S.proj.find(x => x.id === id); p.done = !p.done; render(); if (!(await run(sb.from("projects").update({ done: p.done }).eq("id", id)))) refresh(); }
+    ptog: async () => { const p = S.proj.find(x => x.id === id); p.done = !p.done; render(); if (!(await run(sb.from("projects").update({ done: p.done }).eq("id", id), "", true))) refresh(); }
   };
   A[a] && A[a]();
 });
@@ -533,11 +553,11 @@ async function boot() {
   if (!session) return viewAuth();
   S.user = session.user;
   const { data: mem, error } = await sb.from("members").select("household_id").eq("user_id", S.user.id);
-  if (error) { $app.innerHTML = `<div class="lg"><div class="box"><b>Erro ao conectar:</b><br>${esc(error.message)}<br><small>Confira o config.js e se o banco foi configurado.</small></div></div>`; return; }
+  if (error) { $app.innerHTML = `<div class="lg"><div class="box"><b>Não consegui conectar:</b><br>${esc(ptErr(error.message))}<br><button class="btn" onclick="location.reload()">Tentar de novo</button><button class="btn sec" id="bout">Sair</button></div></div>`; $("bout").onclick = async () => { await sb.auth.signOut(); viewAuth(); }; return; }
   if (!mem.length) {
     // conta nova: o convite e opcional. Sem codigo, cria a familia da pessoa automaticamente.
     const pc = sessionStorage.getItem("pendingCode"); sessionStorage.removeItem("pendingCode");
-    if (pc) { const { error: je } = await sb.rpc("join_household", { p_code: pc }); return je ? viewSetup("Conta criada! " + joinErr(je)) : boot(); }
+    if (pc) { const { data: jd, error: je } = await sb.rpc("join_household", { p_code: pc }); return je || !jd ? viewSetup("Conta criada! " + joinErr(je || { message: "codigo invalido" })) : boot(); }
     const { error: ce } = await sb.rpc("create_household", { p_name: "Minha família" });
     return ce ? viewSetup(ce.message) : boot();
   }
@@ -550,4 +570,3 @@ async function boot() {
 }
 if (SUPABASE_KEY.startsWith("COLE_")) $app.innerHTML = '<div class="lg"><div class="box"><b>Falta configurar</b><br>Abra o config.js e cole a chave do Supabase.</div></div>';
 else boot();
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});

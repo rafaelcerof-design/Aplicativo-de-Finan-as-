@@ -4,8 +4,8 @@ const dmy2 = d => d ? d.slice(8, 10) + "/" + d.slice(5, 7) + "/" + d.slice(0, 4)
 const mshort = m => MESES[+m.slice(5, 7) - 1].slice(0, 3) + "/" + m.slice(2, 4);
 const TNAMES = { transactions: "Lançamentos", recurring: "Contas fixas", goals: "Metas", projects: "Projetos", trips: "Viagens", trip_expenses: "Despesas de viagem" };
 async function fetchAll(t) {
-  const r = await allRows(() => sb.from(t).select("*").eq("household_id", S.hid));
-  if (r.error) throw new Error("Não consegui carregar: " + (TNAMES[t] || t) + " (" + r.error.message + "). Confira a internet e tente de novo.");
+  const r = await pageAll(() => sb.from(t).select("*").eq("household_id", S.hid).order("id"));
+  if (r.error) throw new Error("Não consegui carregar: " + (TNAMES[t] || t) + " (" + ptErr(r.error.message) + ")");
   return r.data;
 }
 async function loadXlsx() { if (window.XLSX) return; await new Promise((ok, no) => { const sc = document.createElement("script"); sc.src = XLSX_URL; sc.onload = ok; sc.onerror = no; document.head.appendChild(sc); }); }
@@ -26,8 +26,8 @@ function instGroups(list, from) {
   const g = {}; list.filter(t => t.group_id).forEach(t => (g[t.group_id] = g[t.group_id] || []).push(t));
   return Object.values(g).map(l => {
     l.sort((x, y) => mref(x).localeCompare(mref(y)));
-    const open = l.filter(t => mref(t) >= from); if (!open.length) return null;
-    return { cur: open[0], name: l[0].description, method: l[0].method, total: l[0].installment_total, val: +open[0].amount, rest: open.length, restVal: open.reduce((a, t) => a + +t.amount, 0), last: mref(l[l.length - 1]), open };
+    const open = l.filter(t => mref(t) >= from && !t.paid); if (!open.length) return null;
+    return { cur: open[0], name: l[0].description, method: l[0].method, total: l[0].installment_total, val: +open[0].amount, rest: open.length, restVal: r2(open.reduce((a, t) => a + +t.amount, 0)), last: mref(l[l.length - 1]), open };
   }).filter(Boolean).sort((x, y) => x.last.localeCompare(y.last));
 }
 function instHtml() {
@@ -91,7 +91,7 @@ async function showReport(tipo, a, b) {
     sheets = { "Categorias por mês": cats.map(c => { const o = { "Categoria": c }; ms.forEach(m => o[mshort(m)] = cell(c, m)); o["Total"] = ms.reduce((s, m) => s + cell(c, m), 0); return o; }) };
   } else if (tipo === "cartao") {
     title = "Cartões e parcelas";
-    const cards = [...new Set(outs.filter(t => (t.method || "").startsWith("Cartão")).map(t => t.method))];
+    const cards = [...new Set(outs.filter(t => /cart[aã]o/i.test(t.method || "")).map(t => t.method))];
     const crow = cards.map(c => [esc(c), ...ms.map(m => brl(outs.filter(t => t.method === c && mref(t) === m).reduce((s, t) => s + +t.amount, 0))), `<b>${brl(outs.filter(t => t.method === c).reduce((s, t) => s + +t.amount, 0))}</b>`]);
     const gs = instGroups(all, a);
     html = `<h3>Gasto no cartão por mês</h3>${crow.length ? tbl(["Cartão", ...ms.map(mshort), "Total"], crow, ms.map((_, i) => i + 1).concat([ms.length + 1])) : '<div class="empty">Sem gastos no cartão neste período.</div>'}
@@ -133,15 +133,15 @@ function readFatura(text) {
   const h = rows[0].map(norm), find = (...k) => h.findIndex(x => k.some(y => x.includes(y)));
   const ci = { d: find("date", "data"), t: find("title", "descri", "estabelec", "lancamento", "historico"), a: find("amount", "valor") };
   if (ci.d < 0 || ci.t < 0 || ci.a < 0) throw new Error("Não achei as colunas de data, descrição e valor. Colunas do arquivo: " + rows[0].join(", "));
-  const out = [], skipped = []; 
+  const out = [], skipped = []; let bad = 0;
   rows.slice(1).forEach(r => {
     let d = (r[ci.d] || "").trim(), m;
-    if ((m = d.match(/^(\d{2})\/(\d{2})\/(\d{4})/))) d = `${m[3]}-${m[2]}-${m[1]}`; else if ((m = d.match(/^(\d{4}-\d{2}-\d{2})/))) d = m[1]; else return;
-    const amt = parseMoney(String(r[ci.a] || "").replace(/R\$|\s/g, "")), desc = (r[ci.t] || "").trim();
-    if (!desc || !amt) return;
+    if ((m = d.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4}|\d{2})\b/))) d = `${m[3].length === 2 ? "20" + m[3] : m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`; else if ((m = d.match(/^(\d{4}-\d{2}-\d{2})/))) d = m[1]; else { bad++; return; }
+    const amt = parseMoney(r[ci.a] || ""), desc = (r[ci.t] || "").trim();
+    if (!desc || !amt) { bad++; return; }
     amt > 0 ? out.push({ date: d, description: desc, amount: amt }) : skipped.push({ description: desc, amount: amt });
   });
-  return { out, skipped };
+  return { out, skipped, bad };
 }
 // compras da fatura (ex: "TV - Parcela 1/3") que ja foram lancadas como parcelas no app
 function parcelOf(desc) { const m = String(desc).match(/(\d{1,2})\s*(?:\/|de)\s*(\d{1,2})\s*\)?\s*$/i); return m && +m[1] >= 1 && +m[2] >= 2 && +m[1] <= +m[2] ? [+m[1], +m[2]] : null; }
@@ -155,7 +155,7 @@ function findLaunched(rows, method) {
   return hit;
 }
 function importSheet() {
-  const cards = METHODS.filter(x => x.startsWith("Cartão"));
+  const cards = METHODS.filter(x => /cart[aã]o/i.test(x));
   let parsed = null;
   sheet("Importar fatura (CSV)", `<div class="hint" style="margin-top:0">Escolha o arquivo CSV da fatura (no app do Nubank: Fatura → exportar). Compras viram saídas; pagamentos e estornos (valores negativos) são ignorados. Lançamentos que já existem com a mesma data, valor e descrição também são ignorados.</div>
   <label>Cartão</label><select id="i-m">${opts(cards, cards[1])}</select>
@@ -164,13 +164,15 @@ function importSheet() {
   <div id="i-p" class="hint"></div><button class="btn" id="i-go" disabled>Importar</button>`, () => {
     $("i-f").onchange = async e => {
       const f = e.target.files[0]; if (!f) return;
-      try { parsed = readFatura(await f.text()); const tot = parsed.out.reduce((a, t) => a + t.amount, 0); $("i-p").textContent = `${parsed.out.length} compras (${brl(tot)}). Ignorados: ${parsed.skipped.length} pagamentos/estornos.`; $("i-go").disabled = !parsed.out.length; }
+      try { parsed = readFatura(await f.text()); const tot = parsed.out.reduce((a, t) => a + t.amount, 0); $("i-p").textContent = `${parsed.out.length} compras (${brl(tot)}). Ignorados: ${parsed.skipped.length} pagamentos/estornos${parsed.bad ? "; " + parsed.bad + " linha(s) que não consegui ler" : ""}.`; $("i-go").disabled = !parsed.out.length; }
       catch (err) { parsed = null; $("i-go").disabled = true; $("i-p").textContent = err.message; }
     };
     $("i-go").onclick = async () => {
       if (!parsed) return; const method = $("i-m").value, rm = $("i-r").value || S.month;
-      const have = new Set(S.tx.map(t => [t.date, (+t.amount).toFixed(2), norm(t.description), t.method].join("|")));
-      let rows = parsed.out.filter(t => !have.has([t.date, t.amount.toFixed(2), norm(t.description), method].join("|"))).map(t => ({ ...t, household_id: S.hid, type: "saida", category: "Sem categoria", method, paid: false, ref_month: rm }));
+      const ds = parsed.out.map(t => t.date).sort(), ex = await pageAll(() => sb.from("transactions").select("date,amount,description,method").eq("household_id", S.hid).eq("method", method).gte("date", ds[0]).lte("date", ds[ds.length - 1]).order("id"));
+      if (ex.error) return toast("Erro: " + ptErr(ex.error.message));
+      const have = new Map(); ex.data.forEach(t => { const k = [t.date, (+t.amount).toFixed(2), norm(t.description)].join("|"); have.set(k, (have.get(k) || 0) + 1); });
+      let rows = parsed.out.filter(t => { const k = [t.date, t.amount.toFixed(2), norm(t.description)].join("|"), n = have.get(k) || 0; if (n > 0) { have.set(k, n - 1); return false; } return true; }).map(t => ({ ...t, household_id: S.hid, type: "saida", category: "Sem categoria", method, paid: false, ref_month: rm }));
       const hit = findLaunched(rows, method);
       if (hit.length && confirm(`${hit.length} compra(s) parcelada(s) da fatura parecem já estar lançadas:\n\n${hit.slice(0, 8).map(h => `• ${h.row.description} = "${h.tx.description}" ${h.tx.installment_no}/${h.tx.installment_total} (${brl(h.row.amount)})`).join("\n")}${hit.length > 8 ? "\n..." : ""}\n\nOK = NÃO importar essas (evita contar em dobro).\nCancelar = importar mesmo assim.`)) { const skip = new Set(hit.map(h => h.row)); rows = rows.filter(r => !skip.has(r)); }
       if (!rows.length) return toast("Tudo isso já estava lançado.");
@@ -182,11 +184,11 @@ function importSheet() {
 /* ---------- recuperar senha ---------- */
 function viewRecovery(msg = "") {
   $app.innerHTML = `<div class="lg"><div class="box"><h1>🔑 Nova senha</h1><p>Escolha a nova senha da sua conta</p>
-  <label>Nova senha (mínimo 6 caracteres)</label><input id="rp" type="text" autocomplete="new-password"><button class="btn" id="rp-s">Salvar senha</button><div class="err">${esc(msg)}</div></div></div>`;
+  <label>Nova senha (mínimo 8 caracteres)</label><input id="rp" type="password" autocomplete="new-password"><button class="btn" id="rp-s">Salvar senha</button><div class="err">${esc(msg)}</div></div></div>`;
   $("rp-s").onclick = async () => {
-    const p = $("rp").value; if (p.length < 6) return viewRecovery("A senha precisa ter pelo menos 6 caracteres.");
+    const p = $("rp").value; if (p.length < 8) return viewRecovery("A senha precisa ter pelo menos 8 caracteres.");
     const { error } = await sb.auth.updateUser({ password: p });
-    if (error) return viewRecovery(error.message);
+    if (error) return viewRecovery(ptErr(error.message));
     window.__rec = false; history.replaceState(null, "", location.pathname); toast("Senha alterada!"); boot();
   };
 }
