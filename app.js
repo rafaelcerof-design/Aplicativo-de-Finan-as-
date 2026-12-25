@@ -4,12 +4,13 @@ const sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 const $app = document.getElementById("app");
 
 /* ---------- constantes ---------- */
-const ICON = { Moradia: "🏠", Escola: "🎒", Contas: "💡", Mercado: "🛒", "Combustível": "⛽", "Alimentação fora": "🍽️", "Saúde": "🩺", "Veículo": "🏍️", Compras: "🛍️", "Dízimo": "🙏", "Cartão": "💳", Metas: "🎯", Outros: "📦", "Salário": "💼", Extra: "✨" };
+const ICON = { Moradia: "🏠", Escola: "🎒", Contas: "💡", Mercado: "🛒", "Combustível": "⛽", "Alimentação fora": "🍽️", "Saúde": "🩺", "Veículo": "🏍️", Compras: "🛍️", "Dízimo": "🙏", "Cartão": "💳", Metas: "🎯", Outros: "📦", "Salário": "💼", Extra: "✨", "Sem categoria": "🏷️", Hospedagem: "🛏️", "Alimentação": "🍴", Passeios: "🎡", "Pedágio": "🛣️", Transporte: "🚌" };
 const CATS_OUT = ["Moradia", "Escola", "Contas", "Mercado", "Combustível", "Alimentação fora", "Saúde", "Veículo", "Compras", "Dízimo", "Cartão", "Metas", "Outros"];
 const CATS_IN = ["Salário", "Extra", "Outros"];
 const METHODS = ["Pix", "Cartão Bradesco", "Cartão Nubank", "Boleto", "Débito", "Dinheiro"];
 const PALETTE = ["#820AD1", "#21C25E", "#F5A524", "#E5484D", "#3B82F6", "#14B8A6", "#EC4899", "#8B5CF6", "#64748B", "#F97316", "#0EA5E9", "#84CC16", "#A855F7"];
 const MESES = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
+const TCATS = ["Combustível", "Hospedagem", "Alimentação", "Passeios", "Compras", "Pedágio", "Transporte", "Outros"];
 const KINDS = { reserva: "Reserva de emergência", familia: "Fundo da família", anual: "Metas do ano" };
 
 // modelos genericos: o repositorio e publico, nao coloque dados pessoais aqui
@@ -27,7 +28,7 @@ const TPL_PROJ = [
   ["Compra planejada", "Patrimônio", 0], ["Novo projeto de renda", "Renda extra", 0]
 ];
 
-const S = { user: null, hid: null, hname: "", code: "", tab: "home", sub: "goals", filter: "all", month: today().slice(0, 7), year: null, tx: [], rec: [], goals: [], proj: [] };
+const S = { user: null, hid: null, hname: "", code: "", tab: "home", sub: "goals", filter: "all", month: today().slice(0, 7), year: null, tx: [], rec: [], goals: [], proj: [], trips: [], texp: [], trip: null };
 
 /* ---------- utilitarios ---------- */
 function today() { const d = new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); }
@@ -67,7 +68,7 @@ const opts = (arr, sel) => arr.map(c => `<option${c === sel ? " selected" : ""}>
 
 /* ---------- login ---------- */
 function viewAuth(mode = "in", msg = "") {
-  $app.innerHTML = `<div class="lg"><div class="box"><h1>💜 Finanças</h1><p>da família</p>
+  $app.innerHTML = `<div class="lg"><div class="box"><h1>💰 Controle Financeiro</h1><p>seu dinheiro organizado</p>
   <label>E-mail</label><input id="em" type="email" autocomplete="email">
   <label>Senha</label><input id="pw" type="password" autocomplete="${mode === "in" ? "current-password" : "new-password"}">
   <label class="ck"><input type="checkbox" id="sp"> Mostrar senha</label>
@@ -98,28 +99,30 @@ function viewSetup(msg = "") {
 /* ---------- dados ---------- */
 async function loadAll() {
   S.year = S.month.slice(0, 4);
-  const [t, r, g, p] = await Promise.all([
+  const [t, r, g, p, tr, te] = await Promise.all([
     sb.from("transactions").select("*").eq("household_id", S.hid).gte("date", (Number(S.year) - 1) + "-12-01").lte("date", (Number(S.year) + 1) + "-01-31").order("date"),
     sb.from("recurring").select("*").eq("household_id", S.hid).order("due_day"),
     sb.from("goals").select("*").eq("household_id", S.hid).order("name"),
-    sb.from("projects").select("*").eq("household_id", S.hid).order("name")
+    sb.from("projects").select("*").eq("household_id", S.hid).order("name"),
+    sb.from("trips").select("*").eq("household_id", S.hid).order("start_date", { ascending: false, nullsFirst: false }),
+    sb.from("trip_expenses").select("*").eq("household_id", S.hid).order("date", { nullsFirst: false }).order("created_at")
   ]);
   const err = t.error || r.error || g.error || p.error;
   if (err) { toast("Erro ao carregar: " + err.message); if (t.error || r.error) return; }
-  S.tx = t.data || []; S.rec = r.data || []; S.goals = g.data || []; S.proj = p.data || [];
+  S.tx = t.data || []; S.rec = r.data || []; S.goals = g.data || []; S.proj = p.data || []; S.trips = tr.error ? [] : tr.data || []; S.texp = te.error ? [] : te.data || []; S.tripsErr = !!(tr.error || te.error);
 }
 async function refresh() { await loadAll(); render(); }
 async function run(q, okMsg) { const { error } = await q; if (error) { toast("Erro: " + error.message); return false; } if (okMsg) toast(okMsg); return true; }
 
 /* ---------- estrutura ---------- */
 function topHero(inner, small) {
-  return `<div class="hero ${small ? "small" : ""}"><div class="wrap"><div class="bar"><div class="logo">💜 ${esc(S.hname)}<small>Finanças da família</small></div>
+  return `<div class="hero ${small ? "small" : ""}"><div class="wrap"><div class="bar"><div class="logo">💰 ${esc(S.hname)}<small>Controle financeiro</small></div>
   <button class="avatar" data-act="acct">${esc((S.user.email || "?")[0].toUpperCase())}</button></div>${inner}</div></div>`;
 }
 const monthBar = () => `<div class="month"><button data-act="pm">‹</button><span>${mlabel(S.month)}</span><button data-act="nm">›</button></div>`;
 function nav() {
   const b = (t, e, l) => `<button data-act="tab" data-t="${t}" class="${S.tab === t ? "on" : ""}"><span class="e">${e}</span>${l}</button>`;
-  return `<nav><div class="in">${b("home", "🏠", "Início")}${b("list", "🧾", "Extrato")}<button class="fab" data-act="newtx" aria-label="Novo lançamento">+</button>${b("bills", "📌", "Contas")}${b("goals", "🎯", "Metas")}</div></nav>`;
+  return `<nav><div class="in">${b("home", "🏠", "Início")}${b("list", "🧾", "Extrato")}<button class="fab" data-act="newtx" aria-label="Novo lançamento">+</button>${b("bills", "📌", "Contas")}${b("goals", "🧭", "Planos")}</div></nav>`;
 }
 function render() {
   if (S.month.slice(0, 4) !== S.year && S.tab !== "acct") return refresh();
@@ -168,7 +171,12 @@ function viewHome() {
   // cartoes
   const card = {}; st.l.filter(t => t.method && t.method.startsWith("Cartão") && t.type === "saida").forEach(t => card[t.method] = (card[t.method] || 0) + +t.amount);
   const cardHtml = Object.keys(card).length ? `<div class="card"><h3>💳 Cartões neste mês</h3>${Object.entries(card).map(([k, v]) => `<div class="tx" style="cursor:default"><div class="ico">💳</div><div class="d"><b>${esc(k)}</b><small>lançamentos no cartão</small></div><div class="v">${brl(v)}</div></div>`).join("")}</div>` : "";
+  const ye = data.reduce((a, d) => a + d.ent, 0), ys = data.reduce((a, d) => a + d.sai, 0), gs = S.goals.reduce((a, g) => a + +g.saved, 0), gt = S.goals.reduce((a, g) => a + +g.target, 0),
+    pok = S.proj.filter(p => p.done).length, tv = S.texp.reduce((a, e) => a + +e.amount, 0);
+  const k = (e, l, v, sub, act, t, s2) => `<button class="kpi" data-act="${act}" data-t="${t}"${s2 ? ` data-s="${s2}"` : ""}><span class="e">${e}</span><small>${l}</small><b>${v}</b><em>${sub}</em></button>`;
+  const kpis = `<div class="kpis full">${k("📆", "Saldo de " + S.year, brl(ye - ys), `entrou ${brl(ye)} · saiu ${brl(ys)}`, "go", "list")}${k("🎯", "Guardado nas metas", brl(gs), gt > 0 ? `de ${brl(gt)} (${Math.round(gs / gt * 100)}%)` : `${S.goals.length} meta(s)`, "go", "goals", "goals")}${k("✅", "Projetos", `${pok}/${S.proj.length}`, "concluídos", "go", "goals", "proj")}${k("✈️", "Viagens", brl(tv), `${S.trips.length} viagem(ns)`, "go", "goals", "trips")}</div>`;
   return hero + `<div class="wrap up"><div class="cols">
+  ${kpis}
   <div class="full">${alerts(st)}</div>
   <div class="card full"><h3>Ano de ${S.year}<span class="legend"><span><i style="background:var(--pp)"></i>Entradas</span><span><i style="background:var(--nu)"></i>Saídas</span></span></h3>${chart}</div>
   <div class="card"><h3>Para onde foi o dinheiro</h3>${catHtml}</div>
@@ -198,25 +206,26 @@ function viewList() {
 
 /* ---------- lancar / editar ---------- */
 function txSheet(t) {
-  const edit = !!t; let type = t?.type || "saida", refv = t ? mref(t) : today().slice(0, 7), refTouched = !!(t && t.ref_month && t.ref_month !== t.date.slice(0, 7));
+  const edit = !!t; let type = t?.type || "saida", showCat = !!(t && t.category && t.category !== "Sem categoria"), refv = t ? mref(t) : today().slice(0, 7), refTouched = !!(t && t.ref_month && t.ref_month !== t.date.slice(0, 7));
   const body = () => `<div class="seg" id="sg"><button data-ty="saida" class="${type === "saida" ? "on out" : ""}">Saída</button><button data-ty="entrada" class="${type === "entrada" ? "on in" : ""}">Entrada</button></div>
   <label>Valor</label><input class="money" id="f-vl" inputmode="decimal" placeholder="R$ 0,00" value="${edit ? String(t.amount).replace(".", ",") : ""}">
   <label>Descrição</label><input id="f-ds" placeholder="ex: Supermercado" value="${esc(t?.description || "")}">
   <label>Data</label><input id="f-dt" type="date" value="${t?.date || today()}">
   <label>Mês de referência</label><input id="f-rm" type="month" value="${refv}"><div class="hint">É o mês em que esta despesa conta nos totais. Muda sozinho com a data, mas você pode escolher outro (ex: compra de hoje que só entra em janeiro).</div>
-  <label>Categoria</label><select id="f-ct">${opts(type === "saida" ? CATS_OUT : CATS_IN, t?.category)}</select>
+  ${showCat ? `<label>Categoria</label><select id="f-ct">${opts(type === "saida" ? CATS_OUT : CATS_IN, t?.category)}</select>` : `<button class="btn sec" type="button" id="f-addcat" style="margin-top:14px">🏷️ + Adicionar categoria (opcional)</button>`}
   <label>Forma de pagamento</label><select id="f-mt">${opts(METHODS, t?.method)}</select>
   ${!edit && type === "saida" ? `<label>Parcelas (1 = à vista)</label><input id="f-pc" type="number" min="1" max="48" value="1"><div class="hint">O valor informado é o de cada parcela. As próximas vão para os meses seguintes.</div>` : ""}
   <label class="ck"><input type="checkbox" id="f-pd" ${t?.paid ? "checked" : ""}> ${type === "entrada" ? "Já recebi" : "Já está pago"}</label>
   <button class="btn" id="f-sv">${edit ? "Salvar alterações" : "Lançar"}</button>${edit ? `<button class="btn del" id="f-dl">Excluir</button>` : ""}`;
   const bind = () => {
     document.querySelectorAll("#sg [data-ty]").forEach(b => b.onclick = () => { const keep = { v: $("f-vl").value, d: $("f-ds").value, dt: $("f-dt").value }; refv = $("f-rm").value || refv; type = b.dataset.ty; draw(); $("f-vl").value = keep.v; $("f-ds").value = keep.d; $("f-dt").value = keep.dt; $("f-rm").value = refv; });
+    if ($("f-addcat")) $("f-addcat").onclick = () => { const keep = { v: $("f-vl").value, d: $("f-ds").value, dt: $("f-dt").value }; refv = $("f-rm").value || refv; showCat = true; draw(); $("f-vl").value = keep.v; $("f-ds").value = keep.d; $("f-dt").value = keep.dt; $("f-rm").value = refv; };
     $("f-dt").onchange = () => { if (!refTouched && $("f-dt").value) $("f-rm").value = $("f-dt").value.slice(0, 7); };
     $("f-rm").onchange = () => { refTouched = true; };
     $("f-sv").onclick = async () => {
       const description = $("f-ds").value.trim(), amount = parseMoney($("f-vl").value), date = $("f-dt").value;
       if (!description || amount <= 0 || !date) return toast("Preencha valor, descrição e data.");
-      const rm = $("f-rm").value || date.slice(0, 7), base = { description, amount, date, type, category: $("f-ct").value, method: $("f-mt").value, paid: $("f-pd").checked, ref_month: rm };
+      const rm = $("f-rm").value || date.slice(0, 7), base = { description, amount, date, type, category: $("f-ct") ? $("f-ct").value : "Sem categoria", method: $("f-mt").value, paid: $("f-pd").checked, ref_month: rm };
       if (edit) { if (await run(sb.from("transactions").update(base).eq("id", t.id), "Salvo")) { closeSheet(); refresh(); } return; }
       const n = type === "saida" ? Math.max(1, parseInt($("f-pc").value) || 1) : 1, gid = n > 1 ? crypto.randomUUID() : null;
       const rows = Array.from({ length: n }, (_, i) => ({ ...base, household_id: S.hid, date: addMonths(date, i), ref_month: shift(rm, i), installment_no: n > 1 ? i + 1 : null, installment_total: n > 1 ? n : null, group_id: gid, paid: base.paid && i === 0 }));
@@ -261,15 +270,16 @@ function recSheet(r) {
 
 /* ---------- metas e projetos ---------- */
 function viewGoals() {
-  const seg = `<div class="sub"><button data-act="sub" data-s="goals" class="${S.sub === "goals" ? "on" : ""}">🎯 Metas</button><button data-act="sub" data-s="proj" class="${S.sub === "proj" ? "on" : ""}">✅ Projetos</button></div>`;
-  return topHero(`<div class="bal" style="margin-top:14px"><small>${S.sub === "goals" ? "Guardado nas metas" : "Projetos concluídos"}</small><b>${S.sub === "goals" ? brl(S.goals.reduce((a, g) => a + +g.saved, 0)) : S.proj.filter(p => p.done).length + " de " + S.proj.length}</b></div>`, true) + `<div class="wrap up s">${seg}${S.sub === "goals" ? goalsHtml() : projHtml()}</div>`;
+  if (S.sub === "trips" && S.trip && S.trips.find(x => x.id === S.trip)) return viewTrip();
+  const seg = `<div class="sub"><button data-act="sub" data-s="goals" class="${S.sub === "goals" ? "on" : ""}">🎯 Metas</button><button data-act="sub" data-s="proj" class="${S.sub === "proj" ? "on" : ""}">✅ Projetos</button><button data-act="sub" data-s="trips" class="${S.sub === "trips" ? "on" : ""}">✈️ Viagens</button></div>`;
+  return topHero(`<div class="bal" style="margin-top:14px"><small>${{ goals: "Guardado nas metas", proj: "Projetos concluídos", trips: "Gasto em viagens" }[S.sub]}</small><b>${S.sub === "goals" ? brl(S.goals.reduce((a, g) => a + +g.saved, 0)) : S.sub === "proj" ? S.proj.filter(p => p.done).length + " de " + S.proj.length : brl(S.texp.reduce((a, e) => a + +e.amount, 0))}</b></div>`, true) + `<div class="wrap up s">${seg}${S.sub === "goals" ? goalsHtml() : S.sub === "proj" ? projHtml() : tripsHtml()}</div>`;
 }
 function goalsHtml() {
   const grp = k => {
     const l = S.goals.filter(g => (g.kind || "anual") === k);
-    return `<div class="card"><h3>${KINDS[k]}<small>${l.length > 1 ? brl(l.reduce((a, g) => a + +g.saved, 0)) + " de " + brl(l.reduce((a, g) => a + +g.target, 0)) : ""}</small></h3>
-    ${l.map(g => { const p = Math.min(100, g.target > 0 ? g.saved / g.target * 100 : 0); return `<div class="prog"><div class="t"><b>${esc(g.name)}</b><span>${Math.round(p)}%</span></div><div class="track"><i style="width:${p}%"></i></div>
-    <div class="s"><span>${brl(g.saved)} de ${brl(g.target)}</span><span><button class="btn sm sec" data-act="gsave" data-id="${g.id}">+ guardar</button> <button class="btn sm sec" data-act="edgoal" data-id="${g.id}">✎</button></span></div></div>`; }).join("") || '<div class="empty">Nenhuma meta aqui.</div>'}
+    return `<div class="card"><h3>${KINDS[k]}<small>${l.length > 1 ? brl(l.reduce((a, g) => a + +g.saved, 0)) + (l.some(g => +g.target > 0) ? " de " + brl(l.reduce((a, g) => a + +g.target, 0)) : "") : ""}</small></h3>
+    ${l.map(g => { const p = Math.min(100, g.target > 0 ? g.saved / g.target * 100 : 0); return `<div class="prog"><div class="t"><b>${esc(g.name)}</b><span>${+g.target > 0 ? Math.round(p) + "%" : ""}</span></div><div class="track"><i style="width:${p}%"></i></div>
+    <div class="s"><span>${+g.target > 0 ? brl(g.saved) + " de " + brl(g.target) : "Guardado: " + brl(g.saved)}</span><span><button class="btn sm sec" data-act="gsave" data-id="${g.id}">+ guardar</button> <button class="btn sm sec" data-act="edgoal" data-id="${g.id}">✎</button></span></div></div>`; }).join("") || '<div class="empty">Nenhuma meta aqui.</div>'}
     <button class="btn sec" data-act="newgoal" data-k="${k}">+ Nova meta</button>${l.length ? "" : `<button class="btn" data-act="tplgoal" data-k="${k}">Carregar modelo</button>`}</div>`;
   };
   return grp("reserva") + grp("familia") + grp("anual");
@@ -277,12 +287,12 @@ function goalsHtml() {
 function goalSheet(g, k) {
   const edit = !!g;
   sheet(edit ? "Editar meta" : "Nova meta", `<label>Nome</label><input id="g-n" value="${esc(g?.name || "")}">
-  <label>Valor da meta</label><input class="money" id="g-t" inputmode="decimal" placeholder="R$ 0,00" value="${edit ? String(g.target).replace(".", ",") : ""}">
+  <label>Valor da meta (opcional)</label><input class="money" id="g-t" inputmode="decimal" placeholder="R$ 0,00" value="${edit ? String(g.target).replace(".", ",") : ""}">
   <label>Grupo</label><select id="g-k">${Object.entries(KINDS).map(([v, n]) => `<option value="${v}"${(g?.kind || k || "anual") === v ? " selected" : ""}>${n}</option>`).join("")}</select>
   <button class="btn" id="g-s">Salvar</button>${edit ? '<button class="btn del" id="g-x">Excluir</button>' : ""}`, () => {
     $("g-s").onclick = async () => {
       const row = { name: $("g-n").value.trim(), target: parseMoney($("g-t").value), kind: $("g-k").value };
-      if (!row.name || row.target <= 0) return toast("Informe nome e valor.");
+      if (!row.name) return toast("Informe o nome da meta.");
       if (await run(edit ? sb.from("goals").update(row).eq("id", g.id) : sb.from("goals").insert({ ...row, household_id: S.hid }), "Salvo")) { closeSheet(); refresh(); }
     };
     if (edit) $("g-x").onclick = async () => { if (confirm("Excluir meta?") && await run(sb.from("goals").delete().eq("id", g.id), "Excluída")) { closeSheet(); refresh(); } };
@@ -301,7 +311,7 @@ function projHtml() {
 }
 function projSheet(p) {
   const edit = !!p, cats = ["Espiritual", "Celebração", "Lazer", "Educação", "Saúde", "Patrimônio", "Carreira", "Renda extra", "Família", "Outros"];
-  sheet(edit ? "Editar projeto" : "Novo projeto", `<label>Nome</label><input id="p-n" value="${esc(p?.name || "")}"><label>Custo estimado</label><input class="money" id="p-c" inputmode="decimal" placeholder="R$ 0,00" value="${edit && +p.cost ? String(p.cost).replace(".", ",") : ""}">
+  sheet(edit ? "Editar projeto" : "Novo projeto", `<label>Nome</label><input id="p-n" value="${esc(p?.name || "")}"><label>Custo estimado (opcional)</label><input class="money" id="p-c" inputmode="decimal" placeholder="R$ 0,00" value="${edit && +p.cost ? String(p.cost).replace(".", ",") : ""}">
   <label>Categoria</label><select id="p-k">${opts(cats, p?.category)}</select><button class="btn" id="p-s">Salvar</button>${edit ? '<button class="btn del" id="p-x">Excluir</button>' : ""}`, () => {
     $("p-s").onclick = async () => {
       const row = { name: $("p-n").value.trim(), cost: parseMoney($("p-c").value), category: $("p-k").value };
@@ -312,9 +322,71 @@ function projSheet(p) {
   });
 }
 
+
+/* ---------- viagens ---------- */
+const tripTotal = id => S.texp.filter(e => e.trip_id === id).reduce((a, e) => a + +e.amount, 0);
+const dmy = d => d ? d.slice(8, 10) + "/" + d.slice(5, 7) + "/" + d.slice(0, 4) : "";
+function tripsHtml() {
+  const miss = S.tripsErr ? '<div class="hint" style="color:var(--red)">Falta rodar o arquivo schema_v4.sql no Supabase para usar as viagens.</div>' : "";
+  return `<div class="card"><h3>Minhas viagens <small>${S.trips.length}</small></h3>${miss}${S.trips.map(t => { const tot = tripTotal(t.id), n = S.texp.filter(e => e.trip_id === t.id).length, per = t.start_date ? dmy(t.start_date) + (t.end_date ? " a " + dmy(t.end_date) : "") : "sem data";
+    return `<div class="tx" style="cursor:pointer" data-act="opentrip" data-id="${t.id}"><div class="ico">✈️</div><div class="d"><b>${esc(t.name)}</b><small>${per} · ${n} despesa(s)${+t.budget > 0 ? " · orçamento " + brl(t.budget) : ""}</small></div><div class="v">${brl(tot)}</div></div>`; }).join("") || '<div class="empty">Nenhuma viagem cadastrada.</div>'}
+  <button class="btn" data-act="newtrip">+ Nova viagem</button></div>`;
+}
+function viewTrip() {
+  const t = S.trips.find(x => x.id === S.trip), ex = S.texp.filter(e => e.trip_id === t.id), tot = ex.reduce((a, e) => a + +e.amount, 0), b = +t.budget;
+  const dias = new Set(ex.filter(e => e.date).map(e => e.date)).size;
+  const by = {}; ex.forEach(e => by[e.category || "Sem categoria"] = (by[e.category || "Sem categoria"] || 0) + +e.amount);
+  const cats = Object.entries(by).sort((a, c) => c[1] - a[1]);
+  const grp = {}; ex.forEach(e => (grp[e.date || "0"] = grp[e.date || "0"] || []).push(e));
+  const keys = Object.keys(grp).sort((a, c) => a === "0" ? 1 : c === "0" ? -1 : a.localeCompare(c));
+  const hero = topHero(`<div class="bal" style="margin-top:14px"><small>✈️ ${esc(t.name)}</small><b>${brl(tot)}</b></div>
+  <div class="pill-row"><span class="pill">🧾 <b>${ex.length}</b> despesas</span>${dias ? `<span class="pill">📅 média/dia <b>${brl(tot / dias)}</b></span>` : ""}${b > 0 ? `<span class="pill">${tot > b ? "⚠️ estourou" : "💚 resta"} <b>${brl(Math.abs(b - tot))}</b></span>` : ""}</div>`, true);
+  return hero + `<div class="wrap up s"><div class="card" style="display:flex;gap:8px"><button class="btn sec" style="margin:0" data-act="closetrip">← Viagens</button><button class="btn" style="margin:0" data-act="newexp">+ Despesa</button></div>
+  ${t.notes ? `<div class="card"><small style="color:var(--mut)">${esc(t.notes)}</small></div>` : ""}
+  ${cats.length ? `<div class="card"><h3>Por categoria</h3>${cats.map(([c, v], i) => `<div class="cat"><div class="t"><span>${ICON[c] || "📦"} ${esc(c)}</span><b>${brl(v)}</b></div><div class="track"><i style="width:${v / tot * 100}%;background:${PALETTE[i % PALETTE.length]}"></i></div></div>`).join("")}</div>` : ""}
+  <div class="card"><h3>Despesas</h3>${keys.map(k => `<div class="day">${k === "0" ? "Sem data" : dmy(k)}</div>${grp[k].map(e => `<div class="tx" style="cursor:pointer" data-act="edexp" data-id="${e.id}"><div class="ico">${ICON[e.category] || "📦"}</div><div class="d"><b>${esc(e.description)}</b>${e.category && e.category !== "Sem categoria" ? `<small>${esc(e.category)}</small>` : ""}</div><div class="v">${brl(e.amount)}</div></div>`).join("")}`).join("") || '<div class="empty">Nenhuma despesa ainda. Toque em "+ Despesa".</div>'}</div>
+  <div class="card"><button class="btn sec" data-act="edtrip" data-id="${t.id}" style="margin-top:0">✎ Editar viagem</button></div></div>`;
+}
+function tripSheet(t) {
+  const edit = !!t;
+  sheet(edit ? "Editar viagem" : "Nova viagem", `<label>Nome da viagem</label><input id="t-n" placeholder="ex: Praia em janeiro" value="${esc(t?.name || "")}">
+  <label>Observação (opcional)</label><input id="t-o" placeholder="ex: roteiro, hospedagem" value="${esc(t?.notes || "")}">
+  <label>Início (opcional)</label><input id="t-i" type="date" value="${t?.start_date || ""}">
+  <label>Fim (opcional)</label><input id="t-f" type="date" value="${t?.end_date || ""}">
+  <label>Orçamento (opcional)</label><input class="money" id="t-b" inputmode="decimal" placeholder="R$ 0,00" value="${edit && +t.budget ? String(t.budget).replace(".", ",") : ""}">
+  <button class="btn" id="t-s">Salvar</button>${edit ? '<button class="btn del" id="t-x">Excluir viagem e despesas</button>' : ""}`, () => {
+    $("t-s").onclick = async () => {
+      const row = { name: $("t-n").value.trim(), notes: $("t-o").value.trim(), start_date: $("t-i").value || null, end_date: $("t-f").value || null, budget: parseMoney($("t-b").value) };
+      if (!row.name) return toast("Informe o nome da viagem.");
+      if (edit) { if (await run(sb.from("trips").update(row).eq("id", t.id), "Salvo")) { closeSheet(); refresh(); } return; }
+      const { data, error } = await sb.from("trips").insert({ ...row, household_id: S.hid }).select().single();
+      if (error) return toast("Erro: " + error.message);
+      closeSheet(); S.sub = "trips"; S.trip = data.id; refresh();
+    };
+    if (edit) $("t-x").onclick = async () => { if (confirm("Excluir a viagem e todas as despesas dela? Não dá para desfazer.") && await run(sb.from("trips").delete().eq("id", t.id), "Excluída")) { closeSheet(); S.trip = null; refresh(); } };
+  });
+}
+function expSheet(e, date) {
+  const edit = !!e;
+  sheet(edit ? "Editar despesa" : "Despesa da viagem", `<label>Valor</label><input class="money" id="e-v" inputmode="decimal" placeholder="R$ 0,00" value="${edit ? String(e.amount).replace(".", ",") : ""}">
+  <label>Descrição</label><input id="e-d" placeholder="ex: Gasolina" value="${esc(e?.description || "")}">
+  <label>Data (opcional)</label><input id="e-t" type="date" value="${edit ? e.date || "" : date || today()}">
+  <label>Categoria (opcional)</label><select id="e-c"><option>Sem categoria</option>${opts(TCATS, e?.category)}</select>
+  <button class="btn" id="e-s">${edit ? "Salvar" : "Lançar"}</button>${edit ? '<button class="btn del" id="e-x">Excluir</button>' : '<button class="btn sec" id="e-s2">Lançar e adicionar outra</button>'}`, () => {
+    const save = async again => {
+      const row = { description: $("e-d").value.trim(), amount: parseMoney($("e-v").value), date: $("e-t").value || null, category: $("e-c").value };
+      if (!row.description || row.amount <= 0) return toast("Informe valor e descrição.");
+      if (!(await run(edit ? sb.from("trip_expenses").update(row).eq("id", e.id) : sb.from("trip_expenses").insert({ ...row, trip_id: S.trip, household_id: S.hid }), "Salvo"))) return;
+      closeSheet(); await loadAll(); render(); if (again) expSheet(null, row.date);
+    };
+    $("e-s").onclick = () => save(false); if (!edit) $("e-s2").onclick = () => save(true);
+    if (edit) $("e-x").onclick = async () => { if (confirm("Excluir esta despesa?") && await run(sb.from("trip_expenses").delete().eq("id", e.id), "Excluída")) { closeSheet(); refresh(); } };
+  });
+}
+
 /* ---------- conta ---------- */
 function viewAcct() {
-  const link = location.origin + location.pathname, msg = encodeURIComponent(`Entre no nosso app de finanças: ${link}\nCódigo da família: ${S.code}`);
+  const link = location.origin + location.pathname, msg = encodeURIComponent(`Entre no nosso controle financeiro: ${link}\nCódigo da família: ${S.code}`);
   return topHero(`<div class="bal" style="margin-top:18px"><small>Conta</small><b style="font-size:20px">${esc(S.user.email)}</b></div>`, true) + `<div class="wrap up s">
   <div class="card"><h3>Código de convite da família "${esc(S.hname)}"</h3><div class="code">${esc(S.code)}</div>
   <div class="hint">Quem criar conta e usar este código entra na família e passa a ver todos os lançamentos.</div>
@@ -332,12 +404,15 @@ document.addEventListener("click", async e => {
     if (!(await run(sb.from("transactions").update({ paid: t.paid }).eq("id", id)))) refresh(); return;
   }
   const A = {
-    tab: () => { S.tab = el.dataset.t; render(); }, acct: () => { S.tab = "acct"; render(); }, back: () => { S.tab = "home"; render(); },
+    tab: () => { S.tab = el.dataset.t; S.trip = null; render(); }, acct: () => { S.tab = "acct"; render(); }, back: () => { S.tab = "home"; render(); },
     pm: () => { S.month = shift(S.month, -1); render(); }, nm: () => { S.month = shift(S.month, 1); render(); }, gom: () => { S.month = el.dataset.m; render(); },
     filter: () => { S.filter = el.dataset.k; render(); }, sub: () => { S.sub = el.dataset.s; render(); },
     newtx: () => txSheet(), edtx: () => txSheet(S.tx.find(x => x.id === id)),
     newrec: () => recSheet(), edrec: () => recSheet(S.rec.find(x => x.id === id)),
     newgoal: () => goalSheet(null, el.dataset.k), edgoal: () => goalSheet(S.goals.find(x => x.id === id)), gsave: () => saveSheet(S.goals.find(x => x.id === id)),
+    go: () => { S.tab = el.dataset.t; if (el.dataset.s) S.sub = el.dataset.s; S.trip = null; render(); },
+    opentrip: () => { S.trip = id; render(); }, closetrip: () => { S.trip = null; render(); }, newtrip: () => tripSheet(), edtrip: () => tripSheet(S.trips.find(x => x.id === id)),
+    newexp: () => expSheet(), edexp: () => expSheet(S.texp.find(x => x.id === id)),
     newproj: () => projSheet(), edproj: () => projSheet(S.proj.find(x => x.id === id)),
     newpw: async () => { const p = $("np").value; if (p.length < 6) return toast("A senha precisa ter pelo menos 6 caracteres."); const { error } = await sb.auth.updateUser({ password: p }); error ? toast("Erro: " + error.message) : (toast("Senha trocada! Use a nova no celular."), $("np").value = ""); },
     logout: async () => { await sb.auth.signOut(); S.hid = null; viewAuth(); },
