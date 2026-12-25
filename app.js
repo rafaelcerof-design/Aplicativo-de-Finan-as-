@@ -34,6 +34,7 @@ const S = { user: null, hid: null, hname: "", code: "", tab: "home", sub: "goals
 function today() { const d = new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); }
 function shift(m, n) { const [y, mo] = m.split("-").map(Number), d = new Date(y, mo - 1 + n, 1); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0"); }
 function mlabel(m) { const [y, mo] = m.split("-").map(Number); return MESES[mo - 1] + " " + y; }
+const uname = () => (S.user?.user_metadata?.name || (S.user?.email || "?").split("@")[0]).trim();
 const brl = v => Number(v || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 function toast(t) { const e = document.getElementById("toast"); e.textContent = t; e.classList.add("show"); setTimeout(() => e.classList.remove("show"), 2800); }
@@ -77,7 +78,7 @@ function viewAuth(mode = "in", msg = "") {
   <label>E-mail</label><input id="em" type="email" autocomplete="email">
   <label>Senha</label><input id="pw" type="password" autocomplete="${mode === "in" ? "current-password" : "new-password"}">
   <label class="ck"><input type="checkbox" id="sp"> Mostrar senha</label>
-  ${mode === "up" ? '<label>Código de convite (opcional)</label><input id="ic" placeholder="só se alguém te convidou" autocomplete="off"><div class="hint">Pode deixar em branco. Você também pode entrar em uma família depois, na tela Conta.</div>' : ""}
+  ${mode === "up" ? '<label>Seu nome (opcional)</label><input id="nm" placeholder="como quer aparecer no app" autocomplete="name"><label>Código de convite (opcional)</label><input id="ic" placeholder="só se alguém te convidou" autocomplete="off"><div class="hint">Pode deixar em branco. Você também pode entrar em uma família depois, na tela Conta.</div>' : ""}
   <button class="btn" id="go">${mode === "in" ? "Entrar" : "Criar conta"}</button>
   <div class="err">${esc(msg)}</div>
   ${mode === "in" ? '<button class="link" id="fp">Esqueci a senha</button>' : ""}
@@ -92,7 +93,7 @@ function viewAuth(mode = "in", msg = "") {
   $("go").onclick = async () => {
     const email = $("em").value.trim().toLowerCase(), password = $("pw").value;
     if (!email || password.length < 6) return viewAuth(mode, "Informe e-mail e senha (mínimo 6 caracteres).");
-    const r = mode === "in" ? await sb.auth.signInWithPassword({ email, password }) : await sb.auth.signUp({ email, password });
+    const r = mode === "in" ? await sb.auth.signInWithPassword({ email, password }) : await sb.auth.signUp({ email, password, options: { data: { name: ($("nm") ? $("nm").value.trim() : "") } } });
     if (r.error) return viewAuth(mode, r.error.message);
     if (mode === "up" && $("ic") && $("ic").value.trim()) sessionStorage.setItem("pendingCode", $("ic").value.trim());
     if (mode === "up" && !r.data.session) return viewAuth("in", "Conta criada. Confirme pelo e-mail e depois entre.");
@@ -112,16 +113,25 @@ function viewSetup(msg = "") {
 const joinErr = e => /codigo/i.test(e.message) ? "Código inválido ou vencido. Peça um novo para quem convidou (Conta > Gerar novo código)." : e.message;
 
 /* ---------- dados ---------- */
+// o Supabase devolve no maximo 1.000 linhas por consulta: busca em paginas ate trazer tudo
+async function allRows(mk) {
+  const data = [];
+  for (;;) {
+    const r = await mk().order("id").range(data.length, data.length + 999);
+    if (r.error) return { data: null, error: r.error };
+    data.push(...(r.data || [])); if ((r.data || []).length < 1000) return { data, error: null };
+  }
+}
 async function loadAll() {
   S.year = S.month.slice(0, 4);
   const [t, r, g, p, tr, te, ins] = await Promise.all([
-    sb.from("transactions").select("*").eq("household_id", S.hid).gte("date", (Number(S.year) - 1) + "-12-01").lte("date", (Number(S.year) + 1) + "-01-31").order("date"),
+    allRows(() => sb.from("transactions").select("*").eq("household_id", S.hid).gte("date", (Number(S.year) - 1) + "-12-01").lte("date", (Number(S.year) + 1) + "-01-31").order("date")),
     sb.from("recurring").select("*").eq("household_id", S.hid).order("due_day"),
     sb.from("goals").select("*").eq("household_id", S.hid).order("name"),
     sb.from("projects").select("*").eq("household_id", S.hid).order("name"),
     sb.from("trips").select("*").eq("household_id", S.hid).order("start_date", { ascending: false, nullsFirst: false }),
-    sb.from("trip_expenses").select("*").eq("household_id", S.hid).order("date", { nullsFirst: false }).order("created_at"),
-    sb.from("transactions").select("*").eq("household_id", S.hid).not("group_id", "is", null)
+    allRows(() => sb.from("trip_expenses").select("*").eq("household_id", S.hid).order("date", { nullsFirst: false }).order("created_at")),
+    allRows(() => sb.from("transactions").select("*").eq("household_id", S.hid).not("group_id", "is", null))
   ]);
   const err = t.error || r.error || g.error || p.error;
   if (err) { toast("Erro ao carregar: " + err.message); if (t.error || r.error) return; }
@@ -133,7 +143,7 @@ async function run(q, okMsg) { const { error } = await q; if (error) { toast("Er
 /* ---------- estrutura ---------- */
 function topHero(inner, small) {
   return `<div class="hero ${small ? "small" : ""}"><div class="wrap"><div class="bar"><div class="logo">💰 ${esc(S.hname)}<small>Controle financeiro</small></div>
-  <button class="avatar" data-act="acct">${esc((S.user.email || "?")[0].toUpperCase())}</button></div>${inner}</div></div>`;
+  <button class="usrbtn" data-act="menu"><i>${esc(uname()[0].toUpperCase())}</i><span>${esc(uname().split(" ")[0])}</span><em>▾</em></button></div>${inner}</div></div>`;
 }
 const monthBar = () => `<div class="month"><button data-act="pm">‹</button><span>${mlabel(S.month)}</span><button data-act="nm">›</button></div>`;
 function nav() {
@@ -408,8 +418,8 @@ function expSheet(e, date) {
 const XLSX_URL = "https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js";
 async function exportData() {
   toast("Preparando a planilha...");
-  const get = async t => { const r = await sb.from(t).select("*").eq("household_id", S.hid); return r.error ? [] : r.data || []; };
-  const [tx, rec, goals, proj, trips, texp] = await Promise.all(["transactions", "recurring", "goals", "projects", "trips", "trip_expenses"].map(get));
+  let all; try { all = await Promise.all(["transactions", "recurring", "goals", "projects", "trips", "trip_expenses"].map(fetchAll)); } catch (e) { return alert("Exportação cancelada, para não gerar uma planilha incompleta.\n\n" + e.message); }
+  const [tx, rec, goals, proj, trips, texp] = all;
   const sn = v => (v ? "Sim" : "Não"), num = v => Number(v) || 0, tname = Object.fromEntries(trips.map(t => [t.id, t.name]));
   const by = (a, k) => a.slice().sort((x, y) => String(x[k] || "~").localeCompare(String(y[k] || "~")));
   const sheets = {
@@ -425,17 +435,40 @@ async function exportData() {
 
 /* ---------- conta ---------- */
 function viewAcct() {
+  const at = S.at || "perfil", TABS = [["perfil", "👤 Dados pessoais"], ["familia", "👪 Família"], ["dados", "📄 Relatórios e dados"], ["seg", "🔒 Segurança"]];
   const link = location.origin + location.pathname, msg = encodeURIComponent(`Entre no nosso controle financeiro: ${link}\nCódigo da família: ${S.code}`);
-  return topHero(`<div class="bal" style="margin-top:18px"><small>Conta</small><b style="font-size:20px">${esc(S.user.email)}</b></div>`, true) + `<div class="wrap up s">
-  <div class="card"><h3>Código de convite da família "${esc(S.hname)}"</h3><div class="code">${esc(S.code)}</div>
-  <div class="hint">Quem criar conta e usar este código entra na família e passa a ver todos os lançamentos. ${S.exp ? "Válido até " + dmy(S.exp.slice(0, 10)) + "." : ""}</div>
-  <button class="btn sec" data-act="newcode">🔄 Gerar novo código (o atual deixa de valer)</button>
-  <a href="https://wa.me/?text=${msg}" target="_blank" rel="noopener"><button class="btn">Convidar pelo WhatsApp</button></a></div>
-  <div class="card"><h3>Entrar em outra família</h3><div class="hint" style="margin-top:0">Recebeu um código de convite? Digite aqui para ver os dados dessa família.</div><input id="jc" placeholder="código de convite" autocomplete="off"><button class="btn sec" data-act="joinfam">Entrar com o código</button></div>
-  <div class="card"><h3>Relatórios e dados</h3><button class="btn" data-act="report" style="margin-top:0">📄 Relatórios (por mês ou período)</button><button class="btn sec" data-act="import">📥 Importar fatura do cartão (CSV)</button><button class="btn sec" data-act="export">⬇️ Exportar todos os meus dados</button><div class="hint">A exportação baixa uma planilha (.xlsx) com tudo: lançamentos, contas fixas, metas, projetos, viagens e despesas de viagem.</div></div>
-  <div class="card"><h3>Trocar senha</h3><label style="margin-top:0">Nova senha (mínimo 6 caracteres)</label><input id="np" type="text" autocomplete="off" placeholder="digite a nova senha"><button class="btn sec" data-act="newpw">Salvar nova senha</button></div>
-  <div class="card"><button class="btn sec" data-act="back" style="margin-top:0">← Voltar</button><button class="btn del" data-act="logout">Sair da conta</button></div></div>`;
+  const P = {
+    perfil: `<div class="card"><h3>Dados pessoais</h3><label style="margin-top:0">Nome</label><input id="pn" value="${esc(S.user.user_metadata?.name || "")}" placeholder="como você quer aparecer" autocomplete="name">
+      <label>E-mail (usado no login)</label><input value="${esc(S.user.email)}" disabled><button class="btn" data-act="savename">Salvar</button></div>`,
+    familia: `<div class="card"><h3>Família "${esc(S.hname)}"</h3><div class="hint" style="margin-top:0">Código de convite</div><div class="code">${esc(S.code)}</div>
+      <div class="hint">Quem usar este código entra na família e passa a ver todos os lançamentos. ${S.exp ? "Válido até " + dmy(S.exp.slice(0, 10)) + "." : ""}</div>
+      <a href="https://wa.me/?text=${msg}" target="_blank" rel="noopener"><button class="btn">Convidar pelo WhatsApp</button></a>
+      <button class="btn sec" data-act="newcode">🔄 Gerar novo código (o atual deixa de valer)</button></div>
+      <div class="card"><h3>Entrar em outra família</h3><div class="hint" style="margin-top:0">Recebeu um código de convite? Digite aqui para ver os dados dessa família.</div><input id="jc" placeholder="código de convite" autocomplete="off"><button class="btn sec" data-act="joinfam">Entrar com o código</button></div>`,
+    dados: `<div class="card"><h3>Relatórios e dados</h3><button class="btn" data-act="report" style="margin-top:0">📄 Relatórios (por mês ou período)</button><button class="btn sec" data-act="import">📥 Importar fatura do cartão (CSV)</button><button class="btn sec" data-act="export">⬇️ Exportar todos os meus dados</button><div class="hint">A exportação baixa uma planilha (.xlsx) com tudo: lançamentos, contas fixas, metas, projetos, viagens e despesas de viagem.</div></div>`,
+    seg: `<div class="card"><h3>Trocar senha</h3><label style="margin-top:0">Nova senha (mínimo 6 caracteres)</label><input id="np" type="text" autocomplete="off" placeholder="digite a nova senha"><button class="btn sec" data-act="newpw">Salvar nova senha</button></div>
+      <div class="card"><button class="btn del" data-act="logout" style="margin-top:0">Sair da conta</button></div>`
+  };
+  return topHero(`<div class="bal" style="margin-top:14px"><small>Minha conta</small><b style="font-size:22px">${esc(uname())}</b><small>${esc(S.user.email)}</small></div>`, true) + `<div class="wrap up s">
+  <div class="card" style="padding:10px"><button class="btn sec sm" data-act="back" style="margin:0">← Voltar ao app</button></div>
+  <div class="sub acct">${TABS.map(([k, l]) => `<button data-act="at" data-s="${k}" class="${at === k ? "on" : ""}">${l}</button>`).join("")}</div>${P[at]}</div>`;
 }
+
+function userMenu() {
+  if (document.getElementById("um")) return closeMenu();
+  const items = [["perfil", "👤", "Minha conta"], ["familia", "👪", "Família e convites"], "-", ["report", "📄", "Relatórios"], ["import", "📥", "Importar fatura (CSV)"], ["export", "⬇️", "Exportar meus dados"], "-", ["seg", "🔒", "Segurança e senha"], ["logout", "🚪", "Sair"]];
+  const d = document.createElement("div"); d.id = "um";
+  d.innerHTML = `<div class="bk"></div><div class="mn"><div class="mh"><b>${esc(uname())}</b><small>${esc(S.user.email)}</small><small>👪 ${esc(S.hname)}</small></div>${items.map(x => x === "-" ? "<hr>" : `<button data-k="${x[0]}"><span>${x[1]}</span>${x[2]}</button>`).join("")}</div>`;
+  document.body.appendChild(d);
+  d.querySelector(".bk").onclick = closeMenu;
+  d.querySelectorAll("button").forEach(b => b.onclick = async () => {
+    const k = b.dataset.k; closeMenu();
+    if (["perfil", "familia", "seg"].includes(k)) { S.tab = "acct"; S.at = k; render(); }
+    else if (k === "report") reportSheet(); else if (k === "import") importSheet(); else if (k === "export") exportData();
+    else if (k === "logout") { await sb.auth.signOut(); S.hid = null; viewAuth(); }
+  });
+}
+const closeMenu = () => { const m = document.getElementById("um"); if (m) m.remove(); };
 
 /* ---------- cliques ---------- */
 document.addEventListener("click", async e => {
@@ -446,7 +479,9 @@ document.addEventListener("click", async e => {
     if (!(await run(sb.from("transactions").update({ paid: t.paid }).eq("id", id)))) refresh(); return;
   }
   const A = {
-    tab: () => { S.tab = el.dataset.t; S.trip = null; render(); }, acct: () => { S.tab = "acct"; render(); }, back: () => { S.tab = "home"; render(); },
+    tab: () => { S.tab = el.dataset.t; S.trip = null; render(); }, acct: () => { S.tab = "acct"; S.at = "perfil"; render(); }, menu: () => userMenu(), at: () => { S.at = el.dataset.s; render(); },
+    savename: async () => { const n = $("pn").value.trim(); const { data, error } = await sb.auth.updateUser({ data: { name: n } }); if (error) return toast("Erro: " + error.message); S.user = data.user; toast("Nome salvo."); render(); },
+    back: () => { S.tab = "home"; render(); },
     pm: () => { S.month = shift(S.month, -1); render(); }, nm: () => { S.month = shift(S.month, 1); render(); }, gom: () => { S.month = el.dataset.m; render(); },
     filter: () => { S.filter = el.dataset.k; render(); }, sub: () => { S.sub = el.dataset.s; render(); },
     newtx: () => txSheet(), edtx: () => txSheet(S.tx.find(x => x.id === id)),

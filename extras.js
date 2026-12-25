@@ -2,7 +2,12 @@
 /* ===== extras: relatorios, importar fatura, parcelas, recuperar senha ===== */
 const dmy2 = d => d ? d.slice(8, 10) + "/" + d.slice(5, 7) + "/" + d.slice(0, 4) : "";
 const mshort = m => MESES[+m.slice(5, 7) - 1].slice(0, 3) + "/" + m.slice(2, 4);
-async function fetchAll(t) { const r = await sb.from(t).select("*").eq("household_id", S.hid); return r.error ? [] : r.data || []; }
+const TNAMES = { transactions: "Lançamentos", recurring: "Contas fixas", goals: "Metas", projects: "Projetos", trips: "Viagens", trip_expenses: "Despesas de viagem" };
+async function fetchAll(t) {
+  const r = await allRows(() => sb.from(t).select("*").eq("household_id", S.hid));
+  if (r.error) throw new Error("Não consegui carregar: " + (TNAMES[t] || t) + " (" + r.error.message + "). Confira a internet e tente de novo.");
+  return r.data;
+}
 async function loadXlsx() { if (window.XLSX) return; await new Promise((ok, no) => { const sc = document.createElement("script"); sc.src = XLSX_URL; sc.onload = ok; sc.onerror = no; document.head.appendChild(sc); }); }
 async function saveXlsx(name, sheets) {
   try {
@@ -53,7 +58,8 @@ function reportSheet() {
 async function showReport(tipo, a, b) {
   if (a > b) [a, b] = [b, a];
   toast("Montando relatório...");
-  const [all, trips, texp] = await Promise.all([fetchAll("transactions"), fetchAll("trips"), fetchAll("trip_expenses")]);
+  let got; try { got = await Promise.all(["transactions", "trips", "trip_expenses"].map(fetchAll)); } catch (e) { return alert("Relatório cancelado, para não mostrar valores incompletos.\n\n" + e.message); }
+  const [all, trips, texp] = got;
   const tx = all.filter(t => mref(t) >= a && mref(t) <= b).sort((x, y) => x.date.localeCompare(y.date) || String(x.description).localeCompare(String(y.description)));
   const per = a === b ? mlabel(a) : mlabel(a) + " a " + mlabel(b), ms = monthsBetween(a, b);
   const ent = tx.filter(t => t.type === "entrada").reduce((s, t) => s + +t.amount, 0), sai = tx.filter(t => t.type === "saida").reduce((s, t) => s + +t.amount, 0);
@@ -137,6 +143,17 @@ function readFatura(text) {
   });
   return { out, skipped };
 }
+// compras da fatura (ex: "TV - Parcela 1/3") que ja foram lancadas como parcelas no app
+function parcelOf(desc) { const m = String(desc).match(/(\d{1,2})\s*(?:\/|de)\s*(\d{1,2})\s*\)?\s*$/i); return m && +m[1] >= 1 && +m[2] >= 2 && +m[1] <= +m[2] ? [+m[1], +m[2]] : null; }
+function findLaunched(rows, method) {
+  const used = new Set(), hit = [];
+  rows.forEach(r => {
+    const p = parcelOf(r.description); if (!p) return;
+    const e = (S.inst || []).find(t => !used.has(t.id) && t.method === method && t.installment_no === p[0] && t.installment_total === p[1] && Math.abs(+t.amount - r.amount) < 0.06);
+    if (e) { used.add(e.id); hit.push({ row: r, tx: e }); }
+  });
+  return hit;
+}
 function importSheet() {
   const cards = METHODS.filter(x => x.startsWith("Cartão"));
   let parsed = null;
@@ -153,7 +170,9 @@ function importSheet() {
     $("i-go").onclick = async () => {
       if (!parsed) return; const method = $("i-m").value, rm = $("i-r").value || S.month;
       const have = new Set(S.tx.map(t => [t.date, (+t.amount).toFixed(2), norm(t.description), t.method].join("|")));
-      const rows = parsed.out.filter(t => !have.has([t.date, t.amount.toFixed(2), norm(t.description), method].join("|"))).map(t => ({ ...t, household_id: S.hid, type: "saida", category: "Sem categoria", method, paid: false, ref_month: rm }));
+      let rows = parsed.out.filter(t => !have.has([t.date, t.amount.toFixed(2), norm(t.description), method].join("|"))).map(t => ({ ...t, household_id: S.hid, type: "saida", category: "Sem categoria", method, paid: false, ref_month: rm }));
+      const hit = findLaunched(rows, method);
+      if (hit.length && confirm(`${hit.length} compra(s) parcelada(s) da fatura parecem já estar lançadas:\n\n${hit.slice(0, 8).map(h => `• ${h.row.description} = "${h.tx.description}" ${h.tx.installment_no}/${h.tx.installment_total} (${brl(h.row.amount)})`).join("\n")}${hit.length > 8 ? "\n..." : ""}\n\nOK = NÃO importar essas (evita contar em dobro).\nCancelar = importar mesmo assim.`)) { const skip = new Set(hit.map(h => h.row)); rows = rows.filter(r => !skip.has(r)); }
       if (!rows.length) return toast("Tudo isso já estava lançado.");
       if (await run(sb.from("transactions").insert(rows), rows.length + " compras importadas")) { closeSheet(); S.month = rm; S.tab = "list"; refresh(); }
     };
